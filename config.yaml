@@ -1,0 +1,40 @@
+default_profile: local_12gb
+
+# Perfiles de inferencia. Cualquier proveedor compatible con la API de OpenAI
+# sirve: solo cambia base_url, api_key/api_key_env y los nombres de modelo.
+profiles:
+  local_12gb:
+    base_url: http://127.0.0.1:11434/v1
+    api_key: ollama
+    vision_model: qwen3-vl:8b-instruct
+    code_model: qwen3.5:9b
+    # Ollama reserva el KV entero al cargar. Con 12 GB de VRAM:
+    # 8B + 16K ~ 8,5 GB | 9B + 16K ~ 8,9 GB. No subir a 64K.
+    vision_num_ctx: 16384
+    code_num_ctx: 16384
+    temperature: 0.0
+    max_tokens: 4096
+    max_retries: 3
+    timeout_s: 600
+    unload_between_phases: true
+
+  api_cloud:
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    vision_model: gpt-4.1
+    code_model: gpt-4.1
+    temperature: 0.0
+    max_tokens: 8192
+    max_retries: 3
+    timeout_s: 180
+    unload_between_phases: false
+
+blender:
+  # Vacío = autodeteccion (BLENDER_EXECUTABLE, PATH, Flatpak, rutas tipicas).
+  executable: ""
+  timeout_s: 120
+  render_preview: true
+  preview_resolution: [800, 600]
+
+output:
+  root: outputs

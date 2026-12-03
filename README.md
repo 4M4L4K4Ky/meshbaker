@@ -1,0 +1,129 @@
+# MeshBaker
+
+**Foto + prompt → STL imprimible, con Blender.**
+
+MeshBaker convierte una imagen de referencia y unas medidas en un `.stl`
+manifold listo para laminar. No genera la malla directamente: un VLM extrae
+una especificación, un LLM escribe un script de `bpy`/`bmesh`, y Blender lo
+ejecuta en headless con validación y bucle de autocorrección.
+
+```
+imagen + prompt
+      │
+      ▼
+[1] VLM → spec.json (cotas, agujeros, grosores)
+      │
+      ▼
+[2] LLM → script bpy
+      │
+      ▼
+[3] Blender headless → valida malla ──┐
+      │                               │
+      ├── error/no manifold ──────────┘ (máx. 3 intentos)
+      ▼
+piece.stl + preview.png + script.py + report.json
+```
+
+## Requisitos
+
+- Python 3.11+
+- Blender 4.2+ (`bpy.ops.wm.stl_export`)
+- Ollama para el modo local, o una API compatible con OpenAI para el modo cloud
+
+## Instalación
+
+```bash
+git clone https://github.com/4M4L4K4Ky/meshbaker.git
+cd meshbaker
+uv sync
+cp .env.example .env
+```
+
+## Modelos locales recomendados (12 GB VRAM)
+
+| Fase | Modelo | Tamaño Q4 |
+|---|---|---|
+| Visión | `qwen3-vl:8b-instruct` | 6,2 GB |
+| Código | `qwen3.5:9b` | 6,6 GB |
+
+```bash
+ollama pull qwen3-vl:8b-instruct
+ollama pull qwen3.5:9b
+```
+
+Ollama ignora `num_ctx` en el endpoint `/v1`. Para fijar el contexto, crea
+variantes con un Modelfile:
+
+```bash
+cat > /tmp/Modelfile <<'EOF'
+FROM qwen3-vl:8b-instruct
+PARAMETER num_ctx 16384
+EOF
+ollama create qwen3-vl:8b-instruct-16k -f /tmp/Modelfile
+
+cat > /tmp/Modelfile <<'EOF'
+FROM qwen3.5:9b
+PARAMETER num_ctx 16384
+EOF
+ollama create qwen3.5:9b-16k -f /tmp/Modelfile
+```
+
+Y apunta `config.yaml` a `qwen3-vl:8b-instruct-16k` y `qwen3.5:9b-16k`.
+
+## Uso
+
+```bash
+# Comprobar entorno, Blender y modelos
+uv run meshbaker doctor
+
+# Generar una pieza
+uv run meshbaker generate \
+  -i foto.png \
+  -p "soporte de pared para mando, 80x40x15 mm, dos tornillos M4" \
+  -o outputs/soporte
+
+# Interfaz web
+uv run python app.py
+```
+
+Salidas por trabajo:
+
+```
+outputs/<job>/
+├── piece.stl      # listo para el slicer
+├── preview.png    # render Workbench
+├── script.py      # código bpy editable
+├── spec.json      # especificación extraída de la imagen
+└── report.json    # auditoría de malla
+```
+
+## Seguridad
+
+El script generado se analiza con `ast` antes de ejecutarse y se le prohíbe
+importar `os`, `subprocess`, `socket`, `requests`, `shutil`, etc., además de
+`open`, `exec`, `eval` y atributos dunder. Blender corre con
+`--factory-startup`, timeout estricto y un directorio de salida aislado.
+
+Esto reduce el riesgo, no lo elimina: ejecuta el proyecto en un contenedor o
+usuario sin privilegios si vas a procesar imágenes de terceros.
+
+## Estructura
+
+```
+meshbaker/
+├── app.py                 # UI Gradio
+├── cli.py                 # CLI
+├── config.yaml            # perfiles local_12gb / api_cloud
+└── src/meshbaker/
+    ├── config.py          # carga y validación (Pydantic)
+    ├── llm_client.py      # cliente OpenAI-compatible
+    ├── blender_runner.py  # detección y ejecución headless
+    ├── security.py        # saneado AST
+    ├── pipeline.py        # orquestación + reintentos
+    ├── prompts/
+    └── templates/validator_footer.py
+```
+
+## Licencia
+
+MIT.

@@ -1,0 +1,28 @@
+# Entornos y caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Secretos y configuración local
+.env
+config.local.yaml
+
+# Salidas del generador
+outputs/
+*.stl
+*.3mf
+!tests/fixtures/*.stl
+
+# Medios temporales
+*.png
+*.jpg
+*.jpeg
+*.webp
+!docs/*.png
+!tests/fixtures/*.png
+
+# Sistema
+.DS_Store

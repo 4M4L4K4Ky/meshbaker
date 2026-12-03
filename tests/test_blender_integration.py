@@ -1,0 +1,61 @@
+import pytest
+
+from meshbaker.blender_runner import find_blender, run_script
+
+CUBE_SCRIPT = """
+import bpy
+import bmesh
+
+for obj in list(bpy.data.objects):
+    bpy.data.objects.remove(obj, do_unlink=True)
+
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=10.0)
+me = bpy.data.meshes.new("MB_cube")
+bm.to_mesh(me)
+bm.free()
+me.update()
+obj = bpy.data.objects.new("MB_cube", me)
+bpy.context.scene.collection.objects.link(obj)
+"""
+
+PLANE_SCRIPT = """
+import bpy
+import bmesh
+
+for obj in list(bpy.data.objects):
+    bpy.data.objects.remove(obj, do_unlink=True)
+
+bm = bmesh.new()
+bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=10.0)
+me = bpy.data.meshes.new("MB_plane")
+bm.to_mesh(me)
+bm.free()
+me.update()
+obj = bpy.data.objects.new("MB_plane", me)
+bpy.context.scene.collection.objects.link(obj)
+"""
+
+
+def _blender_or_skip():
+    try:
+        return find_blender()
+    except FileNotFoundError:
+        pytest.skip("Blender no instalado")
+
+
+def test_cubo_genera_stl(tmp_path):
+    blender = _blender_or_skip()
+    result = run_script(CUBE_SCRIPT, tmp_path, blender, timeout_s=120, render_preview=False)
+    assert result.ok, result.feedback
+    assert result.stl and result.stl.exists()
+    assert result.report["status"] == "ok"
+    assert result.report["objects"][0]["non_manifold_edges"] == 0
+    assert result.report["volume_mm3"] == pytest.approx(1000.0, rel=0.01)
+
+
+def test_malla_abierta_falla(tmp_path):
+    blender = _blender_or_skip()
+    result = run_script(PLANE_SCRIPT, tmp_path, blender, timeout_s=120, render_preview=False)
+    assert not result.ok
+    assert result.report["status"] == "invalid_mesh"
