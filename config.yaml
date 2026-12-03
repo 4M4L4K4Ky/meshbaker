@@ -17,7 +17,7 @@ profiles:
     temperature: 0.0
     max_tokens: 4096
     max_retries: 3
-    timeout_s: 600
+    timeout_s: 300
     unload_between_phases: true
 
   api_cloud:

@@ -6,6 +6,7 @@ import base64
 import json
 import mimetypes
 import re
+import time
 import urllib.request
 from pathlib import Path
 
@@ -24,6 +25,7 @@ class LLMClient:
             base_url=profile.base_url,
             api_key=profile.resolve_api_key(),
             timeout=profile.timeout_s,
+            max_retries=0,
         )
 
     # ------------------------------------------------------------------ utils
@@ -46,17 +48,39 @@ class LLMClient:
             "messages": messages,
             "temperature": self.profile.temperature,
             "max_tokens": self.profile.max_tokens,
+            "stream": True,
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
         try:
-            response = self.client.chat.completions.create(**kwargs)
+            stream = self.client.chat.completions.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 - fallback por compatibilidad
             if not json_mode or "response_format" not in str(exc).lower():
                 raise
             kwargs.pop("response_format", None)
-            response = self.client.chat.completions.create(**kwargs)
-        return (response.choices[0].message.content or "").strip()
+            stream = self.client.chat.completions.create(**kwargs)
+
+        # Deadline de reloj real: si el modelo entra en bucle, se corta.
+        deadline = time.monotonic() + self.profile.timeout_s
+        parts: list[str] = []
+        try:
+            for chunk in stream:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        f"{model} supero el limite de {self.profile.timeout_s}s "
+                        "generando la respuesta"
+                    )
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta and delta.content:
+                    parts.append(delta.content)
+        finally:
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return "".join(parts).strip()
 
     # --------------------------------------------------------------- vision
     def extract_spec(self, image: Path, brief: str) -> str:
