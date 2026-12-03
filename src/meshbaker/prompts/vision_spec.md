@@ -7,6 +7,8 @@ Reglas:
 1. Responde SOLO con un objeto JSON valido. Sin markdown, sin comentarios.
 2. Unidades siempre en milimetros (mm). Si la imagen no da escala, estima
    proporciones coherentes y anotalo en "assumptions".
+3. Sistema de coordenadas: la caja envolvente empieza en (0,0,0) y crece en
+   +X/+Y/+Z. Todas las "position_mm" se miden desde esa esquina minima.
 3. No inventes detalles que no se vean o no se pidan. Si algo es ambiguo,
    elige la interpretacion mas imprimible y documentala.
 4. Los agujeros deben incluir diametro y posicion; los grosores, su medida.

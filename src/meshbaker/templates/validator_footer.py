@@ -126,6 +126,13 @@ try:
     bpy.context.view_layer.objects.active = meshes[0]
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
 
+    corners = []
+    for obj in meshes:
+        for corner in obj.bound_box:
+            corners.append(obj.matrix_world @ Vector(corner))
+    bbox_min = [round(min(c[i] for c in corners), 3) for i in range(3)]
+    bbox_max = [round(max(c[i] for c in corners), 3) for i in range(3)]
+
     objects_report = []
     critical = []
     total_volume = 0.0
@@ -168,8 +175,14 @@ try:
         if degenerate > 0:
             critical.append("%s: %d caras degeneradas" % (obj.name, degenerate))
 
+    if any(abs(value) > 0.5 for value in bbox_min):
+        critical.append(
+            "La pieza debe empezar en (0,0,0); bbox_min=%s" % bbox_min
+        )
+
     if critical:
-        fail("invalid_mesh", "; ".join(critical), code=3, objects=objects_report)
+        fail("invalid_mesh", "; ".join(critical), code=3, objects=objects_report,
+             bbox_min=bbox_min, bbox_max=bbox_max)
 
     bpy.ops.object.select_all(action="DESELECT")
     for obj in meshes:
@@ -197,6 +210,8 @@ try:
         stl=STL_PATH,
         preview=preview,
         volume_mm3=round(total_volume, 3),
+        bbox_min=bbox_min,
+        bbox_max=bbox_max,
     )
     print("MESHBAKER_OK: " + STL_PATH)
     sys.exit(0)

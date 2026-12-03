@@ -13,6 +13,7 @@ for obj in list(bpy.data.objects):
 
 bm = bmesh.new()
 bmesh.ops.create_cube(bm, size=10.0)
+bmesh.ops.translate(bm, vec=(5.0, 5.0, 5.0), verts=bm.verts)
 me = bpy.data.meshes.new("MB_cube")
 bm.to_mesh(me)
 bm.free()
@@ -61,3 +62,14 @@ def test_malla_abierta_falla(tmp_path):
     result = run_script(PLANE_SCRIPT, tmp_path, blender, timeout_s=120, render_preview=False)
     assert not result.ok
     assert result.report["status"] == "invalid_mesh"
+
+
+def test_pieza_fuera_de_origen_falla(tmp_path):
+    blender = _blender_or_skip()
+    centered = CUBE_SCRIPT.replace(
+        "bmesh.ops.translate(bm, vec=(5.0, 5.0, 5.0), verts=bm.verts)",
+        "pass",
+    )
+    result = run_script(centered, tmp_path, blender, timeout_s=120, render_preview=False)
+    assert not result.ok
+    assert any("bbox_min" in error for error in result.report["errors"])

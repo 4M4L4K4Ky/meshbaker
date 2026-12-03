@@ -32,6 +32,12 @@ Reglas obligatorias:
     `bpy.context.scene.update()` no existe.
 14. Aplica los booleanos con el objeto destino como activo y en modo OBJECT.
     Tras cada `modifier_apply`, elimina el objeto cortador.
+15. Sistema de coordenadas: la pieza debe quedar en el primer octante, con su
+    esquina minima en (0,0,0) y creciendo en +X/+Y/+Z. Las posiciones de
+    `spec.json` se miden desde esa esquina, asi que no centres la pieza en el
+    origen: tras crear la geometria, trasladala para que su minimo sea 0.
+    Ejemplo para una placa de 100x60x8 centrada tras el escalado:
+    `bmesh.ops.translate(bm, vec=(50.0, 30.0, 4.0), verts=bm.verts)`.
 
 Patron recomendado:
 
