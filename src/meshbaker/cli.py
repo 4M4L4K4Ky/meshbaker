@@ -62,15 +62,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_generate(args: argparse.Namespace) -> int:
-    config = load_config(args.config)
-    pipeline = Pipeline(config, args.profile, progress=lambda msg: print(msg, flush=True))
-    result = pipeline.generate(args.image, args.prompt, out_dir=args.out,
-                               render_preview=not args.no_preview)
+def _print_result(result) -> int:
     print()
     print(f"Trabajo: {result.job_dir}")
     print(f"Intentos: {result.attempts}")
     if result.ok:
+        print(f"Modo:    {'parametrico (sin LLM)' if result.parametric else 'codegen LLM'}")
         print(f"STL:     {result.stl}")
         print(f"Preview: {result.preview}")
         print(f"Script:  {result.script_path}")
@@ -79,6 +76,28 @@ def cmd_generate(args: argparse.Namespace) -> int:
     print("Fallo la generacion.", file=sys.stderr)
     print(result.error, file=sys.stderr)
     return 1
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    pipeline = Pipeline(config, args.profile, progress=lambda msg: print(msg, flush=True))
+    result = pipeline.generate(args.image, args.prompt, out_dir=args.out,
+                               render_preview=not args.no_preview)
+    return _print_result(result)
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    pipeline = Pipeline(config, args.profile, progress=lambda msg: print(msg, flush=True))
+    result = pipeline.generate_from_spec(
+        spec,
+        brief=args.prompt,
+        out_dir=args.out,
+        render_preview=not args.no_preview,
+        deterministic=not args.llm,
+    )
+    return _print_result(result)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -100,6 +119,16 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("-o", "--out", type=Path, help="directorio de salida")
     generate.add_argument("--no-preview", action="store_true", help="omite el render")
     generate.set_defaults(func=cmd_generate)
+
+    build = sub.add_parser("build", help="genera un STL desde una spec.json")
+    build.add_argument("-s", "--spec", required=True, type=Path)
+    build.add_argument("-p", "--prompt", help="texto extra para el codegen")
+    build.add_argument("-o", "--out", type=Path, help="directorio de salida")
+    build.add_argument("--no-preview", action="store_true", help="omite el render")
+    build.add_argument(
+        "--llm", action="store_true", help="usa codegen aunque la pieza sea parametrica"
+    )
+    build.set_defaults(func=cmd_build)
     return parser
 
 

@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Callable
 
 from .blender_runner import BlenderResult, find_blender, run_script
+from .builder import build_script
 from .config import AppConfig
 from .llm_client import LLMClient
 from .security import SecurityError, assert_safe
+from .spec import brief_from_spec, is_parametric, validate_spec
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 Progress = Callable[[str], None]
@@ -32,6 +34,7 @@ class GenerationResult:
     report: dict | None = None
     error: str | None = None
     spec: dict | None = None
+    parametric: bool = False
 
 
 def _slug(text: str, limit: int = 40) -> str:
@@ -67,6 +70,19 @@ class Pipeline:
     def _say(self, message: str) -> None:
         self._log(message)
 
+    # ------------------------------------------------------------------ API
+
+    def analyze(self, image: str | Path, brief: str) -> dict:
+        """Fase de vision: devuelve la spec sin generar geometria."""
+        image_path = self._check_image(image)
+        if not brief.strip():
+            raise ValueError("El prompt no puede estar vacio")
+        self._say("Vision: extrayendo especificacion...")
+        spec = _extract_json(self.client.extract_spec(image_path, brief))
+        if self.profile.unload_between_phases:
+            self.client.unload(self.profile.vision_model)
+        return spec
+
     def generate(
         self,
         image: str | Path,
@@ -74,32 +90,85 @@ class Pipeline:
         out_dir: str | Path | None = None,
         render_preview: bool | None = None,
     ) -> GenerationResult:
-        image_path = Path(image).expanduser().resolve()
-        if not image_path.exists():
-            raise FileNotFoundError(f"No existe la imagen: {image_path}")
-        if image_path.suffix.lower() not in IMAGE_SUFFIXES:
-            raise ValueError(f"Formato no soportado: {image_path.suffix}")
+        """Pipeline completo desde una foto: vision + codegen."""
+        image_path = self._check_image(image)
         if not brief.strip():
             raise ValueError("El prompt no puede estar vacio")
 
-        job_dir = Path(out_dir).expanduser().resolve() if out_dir else self._new_job_dir(brief)
-        job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir = self._job_dir(out_dir, brief)
         shutil.copy2(image_path, job_dir / f"input{image_path.suffix.lower()}")
 
         self._say("1/3 Vision: extrayendo especificacion...")
         spec_text = self.client.extract_spec(image_path, brief)
         spec = _extract_json(spec_text)
-        spec_path = job_dir / "spec.json"
-        spec_path.write_text(
-            json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
 
         if self.profile.unload_between_phases:
             self.client.unload(self.profile.vision_model)
 
         self._say("2/3 Codigo: generando script bpy con %s..." % self.profile.code_model)
-        code_response = self.client.generate_code(spec_text, brief)
-        code = self.client.extract_code(code_response)
+        code = self.client.extract_code(self.client.generate_code(spec_text, brief))
+        return self._run(spec, spec_text, brief, job_dir, code, render_preview, False)
+
+    def generate_from_spec(
+        self,
+        spec: dict,
+        brief: str | None = None,
+        out_dir: str | Path | None = None,
+        render_preview: bool | None = None,
+        deterministic: bool = True,
+    ) -> GenerationResult:
+        """Genera desde una spec ya conocida (formulario o JSON).
+
+        Si la pieza es una caja con taladros pasantes, la geometria se
+        construye sin LLM. En cualquier otro caso se llama al codegen.
+        """
+        spec = validate_spec(spec)
+        text = brief.strip() if brief else brief_from_spec(spec)
+        job_dir = self._job_dir(out_dir, text)
+        spec_text = json.dumps(spec, ensure_ascii=False, indent=2)
+
+        parametric = deterministic and is_parametric(spec)
+        if parametric:
+            self._say("2/3 Codigo: geometria parametrica (sin LLM)...")
+            code = build_script(spec)
+        else:
+            self._say(
+                "2/3 Codigo: generando script bpy con %s..." % self.profile.code_model
+            )
+            code = self.client.extract_code(self.client.generate_code(spec_text, text))
+        return self._run(spec, spec_text, text, job_dir, code, render_preview, parametric)
+
+    # ------------------------------------------------------------- internos
+
+    def _check_image(self, image: str | Path) -> Path:
+        image_path = Path(image).expanduser().resolve()
+        if not image_path.exists():
+            raise FileNotFoundError(f"No existe la imagen: {image_path}")
+        if image_path.suffix.lower() not in IMAGE_SUFFIXES:
+            raise ValueError(f"Formato no soportado: {image_path.suffix}")
+        return image_path
+
+    def _job_dir(self, out_dir: str | Path | None, brief: str) -> Path:
+        job_dir = (
+            Path(out_dir).expanduser().resolve() if out_dir else self._new_job_dir(brief)
+        )
+        job_dir.mkdir(parents=True, exist_ok=True)
+        return job_dir
+
+    def _run(
+        self,
+        spec: dict,
+        spec_text: str,
+        brief: str,
+        job_dir: Path,
+        code: str,
+        render_preview: bool | None,
+        parametric: bool,
+    ) -> GenerationResult:
+        spec_path = job_dir / "spec.json"
+        spec_path.write_text(
+            json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
         preview = (
             self.config.blender.render_preview if render_preview is None else render_preview
@@ -107,8 +176,9 @@ class Pipeline:
         result: BlenderResult | None = None
         feedback: str | None = None
         attempts = 0
+        max_retries = self.profile.max_retries
 
-        for attempt in range(1, self.profile.max_retries + 1):
+        for attempt in range(1, max_retries + 1):
             attempts = attempt
             try:
                 assert_safe(code)
@@ -117,10 +187,12 @@ class Pipeline:
                 detail = "; ".join(exc.findings[:3])
                 self._say(
                     "3/3 Intento %d/%d: rechazado por seguridad (%s)"
-                    % (attempt, self.profile.max_retries, detail)
+                    % (attempt, max_retries, detail)
                 )
             else:
-                self._say("3/3 Intento %d/%d: ejecutando Blender..." % (attempt, self.profile.max_retries))
+                self._say(
+                    "3/3 Intento %d/%d: ejecutando Blender..." % (attempt, max_retries)
+                )
                 result = run_script(
                     code,
                     job_dir,
@@ -133,12 +205,13 @@ class Pipeline:
                     break
                 feedback = result.feedback
 
-            if attempt < self.profile.max_retries:
+            if attempt < max_retries:
                 self._say("    Corrigiendo con el error devuelto al modelo...")
-                code_response = self.client.generate_code(
-                    spec_text, brief, feedback=feedback, previous_code=code
+                code = self.client.extract_code(
+                    self.client.generate_code(
+                        spec_text, brief, feedback=feedback, previous_code=code
+                    )
                 )
-                code = self.client.extract_code(code_response)
 
         script_path = job_dir / "script.py"
         script_path.write_text(code, encoding="utf-8")
@@ -156,6 +229,7 @@ class Pipeline:
             report=result.report if result else None,
             error=error,
             spec=spec,
+            parametric=parametric,
         )
 
     def _new_job_dir(self, brief: str) -> Path:

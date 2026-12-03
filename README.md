@@ -3,26 +3,41 @@
 **Foto + prompt → STL imprimible, con Blender.**
 
 MeshBaker convierte una imagen de referencia y unas medidas en un `.stl`
-manifold listo para laminar. No genera la malla directamente: un VLM extrae
-una especificación, un LLM escribe un script de `bpy`/`bmesh`, y Blender lo
-ejecuta en headless con validación y bucle de autocorrección.
+manifold listo para laminar.
+
+Hay dos caminos:
+
+- **Formulario (recomendado).** Das medidas y taladros a mano y la geometría
+  se construye con un generador determinista. Sin LLM, sin sorpresas: la misma
+  spec produce siempre el mismo STL.
+- **Foto.** Un VLM extrae una especificación de la imagen y un LLM escribe un
+  script de `bpy`/`bmesh`. Blender lo ejecuta en headless con validación y
+  bucle de autocorrección.
+
+En la UI la foto no genera directamente: rellena el formulario para que lo
+revises antes de construir.
 
 ```
-imagen + prompt
-      │
-      ▼
-[1] VLM → spec.json (cotas, agujeros, grosores)
-      │
-      ▼
-[2] LLM → script bpy
-      │
-      ▼
-[3] Blender headless → valida malla ──┐
-      │                               │
-      ├── error/no manifold ──────────┘ (máx. 3 intentos)
-      ▼
-piece.stl + preview.png + script.py + report.json
+formulario ──► spec.json ──► geometría paramétrica ─────────┐
+                                                           ▼
+imagen + prompt ──► VLM → spec.json ──► LLM → script bpy ──► Blender headless
+                                                           │
+                                        valida malla ◄─────┘
+                                             │
+                                error/no manifold ──► reintento (máx. 3)
+                                             ▼
+                    piece.stl + preview.png + script.py + report.json
 ```
+
+## Ejemplo
+
+| Referencia | Resultado |
+|---|---|
+| ![](docs/example_input.png) | ![](docs/example_output.png) |
+
+Placa de 100×60×8 mm con dos taladros pasantes de 6 mm en `(20, 30)` y
+`(80, 30)`. Modo paramétrico: 1 intento, sin LLM, 47 548 mm³ y 0 aristas no
+manifold.
 
 ## Requisitos
 
@@ -76,7 +91,10 @@ Y apunta `config.yaml` a `qwen3-vl:8b-instruct-16k` y `qwen3.5:9b-16k`.
 # Comprobar entorno, Blender y modelos
 uv run meshbaker doctor
 
-# Generar una pieza
+# Pieza paramétrica desde una spec.json (sin LLM)
+uv run meshbaker build -s spec.json -o outputs/soporte
+
+# Desde una foto (visión + codegen)
 uv run meshbaker generate \
   -i foto.png \
   -p "soporte de pared para mando, 80x40x15 mm, dos tornillos M4" \
@@ -85,6 +103,11 @@ uv run meshbaker generate \
 # Interfaz web
 uv run python app.py
 ```
+
+En la UI: rellena medidas y taladros y pulsa **Generar STL**. Si además subes
+una foto, **Rellenar formulario desde la imagen** propone valores que puedes
+corregir antes de generar. Los taladros se miden desde la esquina mínima de la
+pieza.
 
 Salidas por trabajo:
 
@@ -127,6 +150,8 @@ meshbaker/
 ├── config.yaml            # perfiles local_12gb / api_cloud
 └── src/meshbaker/
     ├── config.py          # carga y validación (Pydantic)
+    ├── spec.py            # spec del formulario, validación y modo paramétrico
+    ├── builder.py         # geometría determinista (caja + taladros)
     ├── llm_client.py      # cliente OpenAI-compatible
     ├── blender_runner.py  # detección y ejecución headless
     ├── security.py        # saneado AST

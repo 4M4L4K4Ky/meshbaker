@@ -1,6 +1,11 @@
+import json
+import math
+
 import pytest
 
 from meshbaker.blender_runner import find_blender, run_script
+from meshbaker.builder import build_script
+from meshbaker.spec import build_spec
 
 pytestmark = pytest.mark.blender
 
@@ -87,3 +92,25 @@ def test_agujero_declarado_ausente_falla(tmp_path):
     assert not result.ok
     assert result.report["status"] == "invalid_features"
     assert result.report["features"][0]["ok"] is False
+
+
+def test_parametrizado_placa_con_dos_taladros(tmp_path):
+    blender = _blender_or_skip()
+    spec = build_spec(
+        "Placa",
+        100,
+        60,
+        8,
+        holes=[{"x": 20, "y": 30, "diameter": 6}, {"x": 80, "y": 30, "diameter": 6}],
+    )
+    (tmp_path / "spec.json").write_text(
+        json.dumps(spec, ensure_ascii=False), encoding="utf-8"
+    )
+    result = run_script(
+        build_script(spec), tmp_path, blender, timeout_s=120, render_preview=False
+    )
+    assert result.ok, result.feedback
+    assert result.report["status"] == "ok"
+    assert all(item["ok"] for item in result.report["features"])
+    ideal = 100 * 60 * 8 - 2 * math.pi * 3**2 * 8
+    assert result.report["volume_mm3"] == pytest.approx(ideal, abs=5.0)
