@@ -196,17 +196,25 @@ que encajar. Hunyuan3D o TRELLIS dan mejor calidad, pero necesitan GPU.
 
 ## Editor 3D
 
-La pestaña **Editor 3D** carga un STL (el último generado o uno tuyo) y retoca
-la superficie con un pincel en el navegador:
+La pestaña **Editor 3D** carga un STL (el último generado o uno tuyo) y permite
+retocarlo de tres formas:
 
-- **Tirar** saca material, **Empujar** lo mete.
-- Radio y fuerza en milímetros.
-- Deshacer (Ctrl+Z) y volver al original.
-- **Guardar y validar**: la malla vuelve al servidor, Blender la valida y
-  devuelve el STL definitivo y el preview.
+- **Pincel**: **Tirar** saca material, **Empujar** lo mete. Radio y fuerza en
+  milímetros.
+- **Cambio por texto**: escribe «haz la cabeza más pequeña» o «piernas más
+  cortas». El modelo local traduce la frase a operaciones de escalado o
+  movimiento por franjas de altura (0 = pies, 1 = cabeza) y el navegador las
+  aplica. No genera geometría nueva: son transformaciones deterministas,
+  validadas antes de aplicarse.
+- **Modo funko**: preset de cabeza grande y cuerpo estrecho.
 
-Es un editor de detalle, no un modelador: no selecciona partes ni cambia la
-topología. Para esculpir en serio, Blender sigue siendo mejor herramienta.
+Deshacer con Ctrl+Z, volver al original, y **Guardar y validar**: la malla
+vuelve al servidor, Blender la valida y devuelve el STL definitivo y el
+preview.
+
+Es un editor de detalle y proporciones, no un modelador semántico: no entiende
+«ponle una capa» ni cambia la topología. Para esculpir en serio, Blender sigue
+siendo mejor herramienta.
 
 ## Convención de coordenadas
 

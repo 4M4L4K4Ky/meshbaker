@@ -29,6 +29,8 @@
   button.active { outline: 2px solid #8ab4ff; }
   button:disabled { opacity: .5; cursor: default; }
   input[type=range] { width: 100%; accent-color: #8ab4ff; }
+  textarea { width: 100%; resize: vertical; background: #1b1b24; color: #e8e8ee;
+    border: 1px solid #3a3a4d; border-radius: 8px; padding: 7px 8px; font: inherit; }
   label { display: block; margin-top: 6px; }
   .value { color: #c9c9d8; float: right; }
   #status { min-height: 16px; }
@@ -58,6 +60,12 @@
   <div class="row">
     <button id="undo">Deshacer</button>
     <button id="reset">Original</button>
+  </div>
+  <label>Cambio por texto</label>
+  <textarea id="prompt" rows="2" placeholder="haz la cabeza más pequeña"></textarea>
+  <div class="row">
+    <button id="apply">Aplicar</button>
+    <button id="funko">Modo funko</button>
   </div>
   <div class="row">
     <button id="save" class="primary">Guardar y validar</button>
@@ -132,6 +140,7 @@ let down = { x: 0, y: 0 };
 
 const radiusEl = document.getElementById('radius');
 const strengthEl = document.getElementById('strength');
+const promptEl = document.getElementById('prompt');
 const statusEl = document.getElementById('status');
 const dimsEl = document.getElementById('dims');
 const countsEl = document.getElementById('counts');
@@ -246,6 +255,139 @@ function sculpt(hit) {
   setStatus(`${touched.toLocaleString()} vértices movidos.`, 'ok');
 }
 
+function smoothstep(t) {
+  t = Math.max(0, Math.min(1, t));
+  return t * t * (3 - 2 * t);
+}
+
+function regionBounds(from, to) {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  const span = Math.max(box.max.y - box.min.y, 1e-6);
+  return {
+    lo: box.min.y + from * span,
+    hi: box.min.y + to * span,
+    band: span * 0.06,
+    span,
+  };
+}
+
+function regionWeight(y, lo, hi, band) {
+  if (y < lo - band || y > hi + band) return 0;
+  if (y < lo) return smoothstep((y - (lo - band)) / band);
+  if (y > hi) return smoothstep(((hi + band) - y) / band);
+  return 1;
+}
+
+function applyScaleRegion(from, to, widthFactor, heightFactor) {
+  const { lo, hi, band } = regionBounds(from, to);
+  const position = geometry.attributes.position;
+  const vertex = new THREE.Vector3();
+  let cx = 0, cz = 0, count = 0;
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i);
+    if (vertex.y >= lo && vertex.y <= hi) {
+      cx += vertex.x;
+      cz += vertex.z;
+      count++;
+    }
+  }
+  if (!count) return 0;
+  cx /= count;
+  cz /= count;
+
+  let touched = 0;
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i);
+    const weight = regionWeight(vertex.y, lo, hi, band);
+    if (weight <= 0) continue;
+    const fw = 1 + (widthFactor - 1) * weight;
+    vertex.x = cx + (vertex.x - cx) * fw;
+    vertex.z = cz + (vertex.z - cz) * fw;
+    if (heightFactor !== 1) {
+      const fh = 1 + (heightFactor - 1) * weight;
+      vertex.y = lo + (vertex.y - lo) * fh;
+    }
+    position.setXYZ(i, vertex.x, vertex.y, vertex.z);
+    touched++;
+  }
+  position.needsUpdate = true;
+  return touched;
+}
+
+function applyTranslateRegion(from, to, shift) {
+  const { lo, hi, band } = regionBounds(from, to);
+  const position = geometry.attributes.position;
+  const vertex = new THREE.Vector3();
+  let touched = 0;
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i);
+    const weight = regionWeight(vertex.y, lo, hi, band);
+    if (weight <= 0) continue;
+    vertex.y += shift * weight;
+    position.setXYZ(i, vertex.x, vertex.y, vertex.z);
+    touched++;
+  }
+  position.needsUpdate = true;
+  return touched;
+}
+
+function applyPlan(plan) {
+  snapshot();
+  let touched = 0;
+  for (const op of plan.operations) {
+    if (op.op === 'scale_region') {
+      touched += applyScaleRegion(
+        op.height_from, op.height_to, op.width_factor, op.height_factor,
+      );
+    } else if (op.op === 'translate_region') {
+      touched += applyTranslateRegion(op.height_from, op.height_to, op.up_shift_mm);
+    }
+  }
+  geometry.computeVertexNormals();
+  updateStats();
+  setStatus(
+    plan.summary || `${plan.operations.length} operación(es) aplicadas.`,
+    'ok',
+  );
+  return touched;
+}
+
+async function applyPrompt() {
+  const text = promptEl.value.trim();
+  if (!text || !mesh) return;
+  setStatus('Pensando la modificación...');
+  geometry.computeBoundingBox();
+  const size = new THREE.Vector3();
+  geometry.boundingBox.getSize(size);
+  try {
+    const response = await fetch(`${base}/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: text, size_mm: [size.x, size.y, size.z] }),
+    });
+    const plan = await response.json();
+    if (!plan.ok) {
+      setStatus(plan.error || 'No se pudo interpretar la petición.', 'error');
+      return;
+    }
+    applyPlan(plan);
+  } catch (error) {
+    setStatus('Error al aplicar: ' + error, 'error');
+  }
+}
+
+function applyFunko() {
+  if (!mesh) return;
+  applyPlan({
+    summary: 'Estilo funko: cabeza grande y cuerpo estrecho.',
+    operations: [
+      { op: 'scale_region', height_from: 0, height_to: 0.55, width_factor: 0.78, height_factor: 1 },
+      { op: 'scale_region', height_from: 0.55, height_to: 1, width_factor: 1.38, height_factor: 1 },
+    ],
+  });
+}
+
 function undo() {
   const previous = undoStack.pop();
   if (!previous || !geometry) return;
@@ -305,6 +447,8 @@ document.getElementById('mode-push').onclick = () => {
   document.getElementById('mode-pull').classList.remove('active');
 };
 document.getElementById('undo').onclick = undo;
+document.getElementById('apply').onclick = applyPrompt;
+document.getElementById('funko').onclick = applyFunko;
 document.getElementById('reset').onclick = () => {
   if (!confirm('¿Descartar los cambios?')) return;
   resultEl.style.display = 'none';

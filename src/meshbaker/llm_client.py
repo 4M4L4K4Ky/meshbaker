@@ -166,6 +166,25 @@ class LLMClient:
         code = match.group(1) if match else text
         return code.strip() + "\n"
 
+    # --------------------------------------------------------------- edicion
+    def plan_edits(self, prompt: str, size_mm: list[float]) -> str:
+        """Traduce una peticion en lenguaje natural a operaciones JSON."""
+        system = self._load_prompt("mesh_edit.md")
+        width, height, depth = (float(value) for value in size_mm[:3])
+        user = (
+            f"Tamano actual: {width:.1f} mm de ancho, {height:.1f} mm de alto, "
+            f"{depth:.1f} mm de fondo.\n"
+            f"Peticion del usuario:\n{prompt}"
+        )
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        # El modelo de vision es instruct (sin cadena de pensamiento) y ya
+        # suele estar cargado: responde en segundos. El de codigo piensa
+        # demasiado para esta tarea.
+        return self._chat(self.profile.vision_model, messages, json_mode=True)
+
     # --------------------------------------------------------------- ollama
     def unload(self, model: str) -> None:
         """Libera VRAM en Ollama (keep_alive=0). Ignora errores."""

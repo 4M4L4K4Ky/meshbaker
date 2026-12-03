@@ -586,6 +586,31 @@ def _editor_file(token: str, name: str):
     return FileResponse(path, media_type=media)
 
 
+@demo.app.post("/meshbaker/editor/{token}/plan")
+async def _editor_plan(token: str, request: Request):
+    try:
+        editor_mod.session_dir(EDITOR_ROOT, token)
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "sesion invalida"}, status_code=404)
+
+    payload = await request.json()
+    prompt = str(payload.get("prompt") or "")[:500].strip()
+    size_mm = payload.get("size_mm") or [100.0, 100.0, 100.0]
+    if not prompt:
+        return JSONResponse(
+            {"ok": False, "error": "Escribe la modificacion"}, status_code=400
+        )
+
+    def _plan() -> dict:
+        return Pipeline(CONFIG).plan_edit(prompt, size_mm)
+
+    try:
+        plan = await run_in_threadpool(_plan)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, **plan})
+
+
 @demo.app.post("/meshbaker/editor/{token}/save")
 async def _editor_save(token: str, request: Request):
     body = await request.body()

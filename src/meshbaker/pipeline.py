@@ -270,6 +270,18 @@ class Pipeline:
 
     # ------------------------------------------------------------- internos
 
+    def plan_edit(self, prompt: str, size_mm: list[float]) -> dict:
+        """Traduce una peticion de edicion a operaciones validadas."""
+        from .meshops import validate_ops
+
+        if not prompt or not prompt.strip():
+            raise ValueError("La peticion no puede estar vacia")
+        sizes = [float(value) for value in size_mm[:3]]
+        if len(sizes) != 3:
+            raise ValueError("Faltan las dimensiones de la pieza")
+        raw = self.client.plan_edits(prompt.strip(), sizes)
+        return validate_ops(_extract_json(raw))
+
     def _unload_vision(self) -> None:
         """Libera la VRAM de vision antes de cargar el modelo de codigo."""
         if self.profile.unload_between_phases:
