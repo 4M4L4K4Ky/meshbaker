@@ -15,6 +15,7 @@ OUT_DIR = os.environ.get("MESHBAKER_OUT_DIR", "")
 STL_PATH = os.path.join(OUT_DIR, "piece.stl")
 PREVIEW_PATH = os.path.join(OUT_DIR, "preview.png")
 REPORT_PATH = os.path.join(OUT_DIR, "report.json")
+SPEC_PATH = os.path.join(OUT_DIR, "spec.json")
 RENDER_PREVIEW = os.environ.get("MESHBAKER_RENDER", "1") == "1"
 RES_X = int(os.environ.get("MESHBAKER_RES_X", "800"))
 RES_Y = int(os.environ.get("MESHBAKER_RES_Y", "600"))
@@ -100,6 +101,52 @@ def render_preview(objects):
     return PREVIEW_PATH if os.path.exists(PREVIEW_PATH) else None
 
 
+def check_features():
+    """Comprueba con rayos que los agujeros pasantes de spec.json existen."""
+    if not os.path.exists(SPEC_PATH):
+        return []
+    try:
+        with open(SPEC_PATH, encoding="utf-8") as handle:
+            spec = json.load(handle)
+    except (OSError, ValueError):
+        return []
+
+    meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+    results = []
+    for feature in spec.get("features") or []:
+        if feature.get("type") != "hole" or not feature.get("through"):
+            continue
+        position = feature.get("position_mm") or [0, 0, 0]
+        try:
+            x, y = float(position[0]), float(position[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+
+        blocked = False
+        for obj in meshes:
+            inverse = obj.matrix_world.inverted()
+            origin = inverse @ Vector((x, y, -1.0))
+            direction = (inverse.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+            try:
+                hit = obj.ray_cast(origin, direction, distance=10000.0)[0]
+            except Exception:
+                continue
+            if hit:
+                blocked = True
+                break
+
+        results.append(
+            {
+                "type": "hole",
+                "position_mm": [x, y],
+                "diameter_mm": (feature.get("size_mm") or {}).get("diameter"),
+                "ok": not blocked,
+                "reason": "" if not blocked else "hay material en el centro del agujero",
+            }
+        )
+    return results
+
+
 try:
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"
@@ -130,8 +177,24 @@ try:
     for obj in meshes:
         for corner in obj.bound_box:
             corners.append(obj.matrix_world @ Vector(corner))
-    bbox_min = [round(min(c[i] for c in corners), 3) for i in range(3)]
-    bbox_max = [round(max(c[i] for c in corners), 3) for i in range(3)]
+    bbox_min = [min(c[i] for c in corners) for i in range(3)]
+    bbox_max = [max(c[i] for c in corners) for i in range(3)]
+
+    # Normaliza la pieza al primer octante: las posiciones de spec.json se
+    # miden desde la esquina minima (0,0,0).
+    if any(abs(value) > 1e-6 for value in bbox_min):
+        offset = Vector((-bbox_min[0], -bbox_min[1], -bbox_min[2]))
+        for obj in meshes:
+            obj.location += offset
+        bpy.context.view_layer.update()
+        corners = []
+        for obj in meshes:
+            for corner in obj.bound_box:
+                corners.append(obj.matrix_world @ Vector(corner))
+        bbox_min = [min(c[i] for c in corners) for i in range(3)]
+        bbox_max = [max(c[i] for c in corners) for i in range(3)]
+    bbox_min = [round(value, 3) for value in bbox_min]
+    bbox_max = [round(value, 3) for value in bbox_max]
 
     objects_report = []
     critical = []
@@ -175,14 +238,19 @@ try:
         if degenerate > 0:
             critical.append("%s: %d caras degeneradas" % (obj.name, degenerate))
 
-    if any(abs(value) > 0.5 for value in bbox_min):
-        critical.append(
-            "La pieza debe empezar en (0,0,0); bbox_min=%s" % bbox_min
-        )
-
     if critical:
         fail("invalid_mesh", "; ".join(critical), code=3, objects=objects_report,
              bbox_min=bbox_min, bbox_max=bbox_max)
+
+    feature_checks = check_features()
+    failed_features = [item for item in feature_checks if not item["ok"]]
+    if failed_features:
+        detail = "; ".join(
+            "agujero declarado en %s: %s" % (item["position_mm"], item["reason"])
+            for item in failed_features
+        )
+        fail("invalid_features", detail, code=3, objects=objects_report,
+             bbox_min=bbox_min, bbox_max=bbox_max, features=feature_checks)
 
     bpy.ops.object.select_all(action="DESELECT")
     for obj in meshes:
@@ -212,6 +280,7 @@ try:
         volume_mm3=round(total_volume, 3),
         bbox_min=bbox_min,
         bbox_max=bbox_max,
+        features=feature_checks,
     )
     print("MESHBAKER_OK: " + STL_PATH)
     sys.exit(0)

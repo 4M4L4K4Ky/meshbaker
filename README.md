@@ -102,7 +102,11 @@ outputs/<job>/
 La pieza se coloca en el primer octante: su esquina mínima en `(0,0,0)` y
 creciendo en `+X/+Y/+Z`. Las posiciones de `spec.json` se miden desde esa
 esquina, así que un agujero en `[30, 20]` está a 30 mm del borde X y 20 mm del
-borde Y. El validador rechaza piezas centradas en el origen.
+borde Y. El validador traslada la pieza al origen si el modelo la centró.
+
+Además, por cada agujero pasante declarado en `spec.json` se lanza un rayo
+vertical por su centro: si encuentra material, el agujero no existe o está
+desplazado y la pieza se devuelve al modelo con el error exacto.
 
 ## Seguridad
 

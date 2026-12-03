@@ -39,4 +39,5 @@ Esquema exacto:
   "confidence": number
 }
 
-El texto del usuario manda sobre la imagen cuando haya conflicto de medidas.
+El texto del usuario manda sobre la imagen cuando haya conflicto de medidas o
+posiciones. Si el usuario da una medida explicita, usala tal cual.

@@ -64,12 +64,26 @@ def test_malla_abierta_falla(tmp_path):
     assert result.report["status"] == "invalid_mesh"
 
 
-def test_pieza_fuera_de_origen_falla(tmp_path):
+def test_pieza_centrada_se_normaliza(tmp_path):
     blender = _blender_or_skip()
     centered = CUBE_SCRIPT.replace(
         "bmesh.ops.translate(bm, vec=(5.0, 5.0, 5.0), verts=bm.verts)",
         "pass",
     )
     result = run_script(centered, tmp_path, blender, timeout_s=120, render_preview=False)
+    assert result.ok, result.feedback
+    assert result.report["bbox_min"] == [0.0, 0.0, 0.0]
+
+
+def test_agujero_declarado_ausente_falla(tmp_path):
+    blender = _blender_or_skip()
+    (tmp_path / "spec.json").write_text(
+        '{"dimensions_mm": {"x": 10, "y": 10, "z": 10},'
+        ' "features": [{"type": "hole", "through": true,'
+        ' "position_mm": [5, 5, 5], "size_mm": {"diameter": 3}}]}',
+        encoding="utf-8",
+    )
+    result = run_script(CUBE_SCRIPT, tmp_path, blender, timeout_s=120, render_preview=False)
     assert not result.ok
-    assert any("bbox_min" in error for error in result.report["errors"])
+    assert result.report["status"] == "invalid_features"
+    assert result.report["features"][0]["ok"] is False

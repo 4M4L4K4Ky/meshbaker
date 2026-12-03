@@ -114,7 +114,11 @@ class Pipeline:
                 assert_safe(code)
             except SecurityError as exc:
                 feedback = "El script fue rechazado por el auditor de seguridad:\n" + str(exc)
-                self._say("3/3 Intento %d/%d: rechazado por seguridad" % (attempt, self.profile.max_retries))
+                detail = "; ".join(exc.findings[:3])
+                self._say(
+                    "3/3 Intento %d/%d: rechazado por seguridad (%s)"
+                    % (attempt, self.profile.max_retries, detail)
+                )
             else:
                 self._say("3/3 Intento %d/%d: ejecutando Blender..." % (attempt, self.profile.max_retries))
                 result = run_script(

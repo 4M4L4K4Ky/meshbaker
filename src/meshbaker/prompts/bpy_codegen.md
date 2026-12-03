@@ -38,6 +38,8 @@ Reglas obligatorias:
     origen: tras crear la geometria, trasladala para que su minimo sea 0.
     Ejemplo para una placa de 100x60x8 centrada tras el escalado:
     `bmesh.ops.translate(bm, vec=(50.0, 30.0, 4.0), verts=bm.verts)`.
+16. Si las instrucciones del usuario contradicen `spec.json` en medidas o
+    posiciones, manda el usuario. Corrige la spec sobre la marcha.
 
 Patron recomendado:
 
