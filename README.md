@@ -15,6 +15,10 @@ Hay dos caminos:
   bucle de autocorrección.
 - **Relieve.** Una foto se convierte en un relieve o litofanía: cada píxel es
   una altura y el resultado es un sólido cerrado. Sin LLM.
+- **Figura 3D.** TripoSR reconstruye una malla desde una foto. Es aproximada
+  y decorativa, no dimensional. Requiere el extra `figure`.
+- **Editor 3D.** Carga cualquier STL y retoca la superficie con un pincel;
+  al guardar, Blender valida y exporta.
 
 En la UI la foto no genera directamente: rellena el formulario para que lo
 revises antes de construir.
@@ -54,7 +58,26 @@ git clone https://github.com/4M4L4K4Ky/meshbaker.git
 cd meshbaker
 uv sync
 cp .env.example .env
+
+# Opcional: modo figura 3D (TripoSR). ~2 GB de dependencias.
+uv sync --extra figure
 ```
+
+Sin el extra, todo funciona salvo la pestaña de figura 3D: el resto no
+importa torch ni descarga modelos.
+
+## Windows
+
+1. Python 3.12 y `uv` (`winget install astral-sh.uv`).
+2. `uv sync` y, para figuras 3D, `uv sync --extra figure`.
+3. Blender 4.2+ instalado; si no está en el PATH, define `BLENDER_EXECUTABLE`
+   con la ruta a `blender.exe`.
+4. Ollama solo si vas a usar el relleno del formulario por foto o el codegen
+   LLM. Para mecánica, relieve, figura 3D y editor no hace falta.
+5. Arranca con `launch.bat`.
+
+TripoSR funciona en CPU en Windows, sin GPU. La primera figura descarga
+~1,5 GB del checkpoint y ~176 MB del modelo de fondo.
 
 ## Modelos locales recomendados (12 GB VRAM)
 
@@ -105,6 +128,9 @@ uv run meshbaker generate \
 # Relieve o litofanía desde una foto (sin LLM)
 uv run meshbaker relief -i foto.png -w 120 -o outputs/relieve
 
+# Figura 3D desde una foto (TripoSR, CPU, 1-3 min)
+uv run meshbaker figure -i foto.png -s 80 -o outputs/figura
+
 # Interfaz web
 uv run python app.py
 
@@ -148,10 +174,39 @@ malla.
 Parámetros: ancho en mm (el alto se calcula con la proporción de la foto),
 grosor de base, altura del relieve e inversión de claros y oscuros.
 
-Esto es un relieve, no una figura 3D. Para convertir la foto de un coche o una
-figurita en una malla orgánica hace falta un modelo de imagen-a-3D (TripoSR,
-Hunyuan3D, TRELLIS): otro pipeline, varios GB de dependencias, lento en CPU y
-con malla que hay que reparar antes de imprimir. No está incluido.
+Esto es un relieve, no una figura 3D.
+
+### Figura 3D (TripoSR)
+
+Con el extra `figure`, la misma pestaña reconstruye una malla desde una foto
+con TripoSR:
+
+```bash
+uv sync --extra figure
+uv run meshbaker figure -i foto.png -s 80
+```
+
+La primera ejecución descarga ~1,5 GB del checkpoint oficial
+`stabilityai/TripoSR` y el modelo de fondo `u2net` (~176 MB). Corre en CPU:
+1-3 min por figura. El resultado se valida y exporta igual que el resto.
+
+Aviso importante: reconstruye **una sola vista**. La cara oculta se la inventa
+y las medidas no son fiables. Sirve para decoración, no para piezas que tengan
+que encajar. Hunyuan3D o TRELLIS dan mejor calidad, pero necesitan GPU.
+
+## Editor 3D
+
+La pestaña **Editor 3D** carga un STL (el último generado o uno tuyo) y retoca
+la superficie con un pincel en el navegador:
+
+- **Tirar** saca material, **Empujar** lo mete.
+- Radio y fuerza en milímetros.
+- Deshacer (Ctrl+Z) y volver al original.
+- **Guardar y validar**: la malla vuelve al servidor, Blender la valida y
+  devuelve el STL definitivo y el preview.
+
+Es un editor de detalle, no un modelador: no selecciona partes ni cambia la
+topología. Para esculpir en serio, Blender sigue siendo mejor herramienta.
 
 ## Convención de coordenadas
 
@@ -185,10 +240,13 @@ meshbaker/
 ├── config.yaml            # perfiles local_12gb / api_cloud
 └── src/meshbaker/
     ├── config.py          # carga y validación (Pydantic)
-    ├── ui.py              # panel Gradio (pestañas mecánica / relieve)
+    ├── ui.py              # panel Gradio (pestañas mecánica / relieve / editor)
     ├── spec.py            # spec del formulario, validación y modo paramétrico
     ├── builder.py         # geometría determinista (caja + taladros)
     ├── relief.py          # relieve/litofanía desde imagen
+    ├── figure.py          # figura 3D con TripoSR (extra figure)
+    ├── editor.py          # sesiones del editor y validación de lo editado
+    ├── static/            # editor three.js y assets
     ├── llm_client.py      # cliente OpenAI-compatible
     ├── blender_runner.py  # detección y ejecución headless
     ├── security.py        # saneado AST

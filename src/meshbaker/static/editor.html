@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeshBaker · Editor 3D</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #16161d; color: #e8e8ee;
+    font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; overflow: hidden; }
+  #app { position: fixed; inset: 0; }
+  .panel { position: absolute; background: rgba(20, 20, 28, .88);
+    border: 1px solid #2d2d3c; border-radius: 12px; padding: 10px 12px;
+    backdrop-filter: blur(8px); }
+  #tools { top: 12px; left: 12px; display: flex; flex-direction: column; gap: 8px; width: 230px; }
+  #stats { top: 12px; right: 12px; text-align: right; min-width: 150px; }
+  #result { bottom: 12px; left: 12px; right: 12px; display: none; }
+  h1 { font-size: 13px; font-weight: 650; margin: 0 0 2px; letter-spacing: .02em; }
+  .muted { color: #9a9aae; font-size: 12px; }
+  .row { display: flex; gap: 8px; }
+  button { appearance: none; border: 1px solid #3a3a4d; background: #24242f;
+    color: #e8e8ee; border-radius: 8px; padding: 7px 10px; cursor: pointer;
+    font: inherit; }
+  button:hover { background: #2e2e3c; }
+  button.primary { background: #e8e8ee; color: #16161d; border-color: #e8e8ee;
+    font-weight: 650; }
+  button.primary:hover { background: #fff; }
+  button.active { outline: 2px solid #8ab4ff; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=range] { width: 100%; accent-color: #8ab4ff; }
+  label { display: block; margin-top: 6px; }
+  .value { color: #c9c9d8; float: right; }
+  #status { min-height: 16px; }
+  #status.error { color: #ff8f8f; }
+  #status.ok { color: #8fe0a8; }
+  a { color: #8ab4ff; }
+  #result a { margin-right: 14px; }
+  #hint { position: absolute; bottom: 12px; right: 12px; color: #6f6f84; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="tools" class="panel">
+  <h1>Editor de malla</h1>
+  <div class="muted">Clic en la superficie para empujar o tirar.</div>
+  <div class="row">
+    <button id="mode-pull" class="active">Tirar</button>
+    <button id="mode-push">Empujar</button>
+  </div>
+  <label>Radio <span class="value" id="radius-value">6 mm</span>
+    <input id="radius" type="range" min="0.5" max="40" step="0.5" value="6">
+  </label>
+  <label>Fuerza <span class="value" id="strength-value">1 mm</span>
+    <input id="strength" type="range" min="0.1" max="6" step="0.1" value="1">
+  </label>
+  <div class="row">
+    <button id="undo">Deshacer</button>
+    <button id="reset">Original</button>
+  </div>
+  <div class="row">
+    <button id="save" class="primary">Guardar y validar</button>
+  </div>
+  <div id="status"></div>
+</div>
+
+<div id="stats" class="panel">
+  <div class="muted">Malla</div>
+  <div id="dims">—</div>
+  <div class="muted" id="counts">—</div>
+</div>
+
+<div id="result" class="panel">
+  <div class="row" style="justify-content: space-between; align-items:center;">
+    <div id="result-text"></div>
+    <div id="result-links"></div>
+  </div>
+</div>
+
+<div id="hint">Arrastra para orbitar · rueda para zoom · clic para esculpir</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "/meshbaker-static/three.module.js",
+    "three/addons/": "/meshbaker-static/addons/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+
+const params = new URLSearchParams(location.search);
+const token = params.get('mesh') || '';
+const base = `/meshbaker/editor/${token}`;
+
+const container = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x16161d);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 5000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x303040, 1.1));
+const key = new THREE.DirectionalLight(0xffffff, 1.6);
+key.position.set(1, -1.2, 1.4);
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xffffff, 0.5);
+fill.position.set(-1, 1, 0.6);
+scene.add(fill);
+
+let grid = null;
+let mesh = null;
+let geometry = null;
+const undoStack = [];
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let down = { x: 0, y: 0 };
+
+const radiusEl = document.getElementById('radius');
+const strengthEl = document.getElementById('strength');
+const statusEl = document.getElementById('status');
+const dimsEl = document.getElementById('dims');
+const countsEl = document.getElementById('counts');
+const resultEl = document.getElementById('result');
+const resultText = document.getElementById('result-text');
+const resultLinks = document.getElementById('result-links');
+let mode = 'pull';
+
+function setStatus(text, kind = '') {
+  statusEl.textContent = text;
+  statusEl.className = kind;
+}
+
+function updateSliders() {
+  document.getElementById('radius-value').textContent = `${radiusEl.value} mm`;
+  document.getElementById('strength-value').textContent = `${strengthEl.value} mm`;
+}
+
+function updateStats() {
+  if (!geometry) return;
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  dimsEl.textContent = `${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} mm`;
+  const faces = (geometry.index ? geometry.index.count : geometry.attributes.position.count) / 3;
+  countsEl.textContent = `${geometry.attributes.position.count.toLocaleString()} vértices · ${faces.toLocaleString()} caras`;
+}
+
+function fitCamera() {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  const diagonal = Math.max(size.length(), 1);
+  camera.near = diagonal / 2000;
+  camera.far = diagonal * 30;
+  camera.updateProjectionMatrix();
+  camera.position.copy(center).add(new THREE.Vector3(diagonal * 0.9, diagonal * 0.9, diagonal * 1.1));
+  controls.target.copy(center);
+  controls.update();
+
+  if (grid) scene.remove(grid);
+  const gridSize = Math.max(diagonal * 1.8, 20);
+  grid = new THREE.GridHelper(gridSize, 20, 0x3a3a4d, 0x262633);
+  grid.position.set(center.x, box.min.y - 0.01, center.z);
+  scene.add(grid);
+}
+
+function loadMesh(url = `${base}/input.stl`) {
+  setStatus('Cargando STL...');
+  new STLLoader().load(url, (loaded) => {
+    if (mesh) {
+      scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    geometry = loaded;
+    geometry.computeVertexNormals();
+    // El STL viene con Z arriba; three.js usa Y arriba.
+    geometry.rotateX(-Math.PI / 2);
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xbfc1cc, metalness: 0.05, roughness: 0.72,
+      flatShading: false, side: THREE.DoubleSide,
+    });
+    mesh = new THREE.Mesh(geometry, material);
+    scene.add(mesh);
+    undoStack.length = 0;
+    fitCamera();
+    updateStats();
+    setStatus('Listo. Haz clic en la superficie para esculpir.', 'ok');
+  }, undefined, () => setStatus('No se pudo cargar el STL.', 'error'));
+}
+
+function snapshot() {
+  undoStack.push(new Float32Array(geometry.attributes.position.array));
+  if (undoStack.length > 12) undoStack.shift();
+}
+
+function sculpt(hit) {
+  if (!mesh) return;
+  snapshot();
+  const position = geometry.attributes.position;
+  const radius = Number(radiusEl.value);
+  const sign = mode === 'pull' ? 1 : -1;
+  const strength = Number(strengthEl.value) * sign;
+  const point = hit.point.clone();
+  const normal = hit.face.normal.clone().transformDirection(mesh.matrixWorld).normalize();
+
+  mesh.updateMatrixWorld();
+  const world = mesh.matrixWorld;
+  const inverse = world.clone().invert();
+  const vertex = new THREE.Vector3();
+  let touched = 0;
+
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i).applyMatrix4(world);
+    const distance = vertex.distanceTo(point);
+    if (distance >= radius) continue;
+    const weight = 0.5 * (1 + Math.cos(Math.PI * distance / radius));
+    vertex.addScaledVector(normal, strength * weight);
+    vertex.applyMatrix4(inverse);
+    position.setXYZ(i, vertex.x, vertex.y, vertex.z);
+    touched++;
+  }
+
+  position.needsUpdate = true;
+  geometry.computeVertexNormals();
+  updateStats();
+  setStatus(`${touched.toLocaleString()} vértices movidos.`, 'ok');
+}
+
+function undo() {
+  const previous = undoStack.pop();
+  if (!previous || !geometry) return;
+  geometry.attributes.position.array.set(previous);
+  geometry.attributes.position.needsUpdate = true;
+  geometry.computeVertexNormals();
+  updateStats();
+  setStatus('Deshecho.', '');
+}
+
+async function save() {
+  if (!mesh) return;
+  const button = document.getElementById('save');
+  button.disabled = true;
+  setStatus('Validando en Blender...');
+  try {
+    const data = (() => {
+      const exportGeometry = geometry.clone();
+      exportGeometry.rotateX(Math.PI / 2);
+      const exportMesh = new THREE.Mesh(exportGeometry);
+      return new STLExporter().parse(exportMesh, { binary: true });
+    })();
+    const response = await fetch(`${base}/save`, {
+      method: 'POST',
+      body: new Blob([data], { type: 'application/octet-stream' }),
+    });
+    const result = await response.json();
+    resultEl.style.display = 'block';
+    if (result.ok) {
+      setStatus('STL válido y guardado.', 'ok');
+      resultText.innerHTML = `<b>${result.volume_mm3?.toFixed(1) ?? '?'} mm³</b> · ` +
+        `${result.bbox_max.map(v => v.toFixed(1)).join(' × ')} mm · ` +
+        `${result.faces?.toLocaleString() ?? '?'} caras`;
+      resultLinks.innerHTML =
+        `<a href="${result.stl}" target="_blank">Descargar STL</a>` +
+        `<a href="${result.preview}" target="_blank">Ver preview</a>`;
+    } else {
+      setStatus('La malla no es válida: ' + (result.errors || []).join(' '), 'error');
+      resultText.textContent = (result.errors || []).join(' ');
+      resultLinks.innerHTML = '';
+    }
+  } catch (error) {
+    setStatus('Error al guardar: ' + error, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.getElementById('mode-pull').onclick = () => {
+  mode = 'pull';
+  document.getElementById('mode-pull').classList.add('active');
+  document.getElementById('mode-push').classList.remove('active');
+};
+document.getElementById('mode-push').onclick = () => {
+  mode = 'push';
+  document.getElementById('mode-push').classList.add('active');
+  document.getElementById('mode-pull').classList.remove('active');
+};
+document.getElementById('undo').onclick = undo;
+document.getElementById('reset').onclick = () => {
+  if (!confirm('¿Descartar los cambios?')) return;
+  resultEl.style.display = 'none';
+  loadMesh();
+};
+document.getElementById('save').onclick = save;
+radiusEl.oninput = updateSliders;
+strengthEl.oninput = updateSliders;
+
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  down = { x: event.clientX, y: event.clientY };
+});
+renderer.domElement.addEventListener('pointerup', (event) => {
+  if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 5) return;
+  if (!mesh) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.set(
+    ((event.clientX - rect.left) / rect.width) * 2 - 1,
+    -((event.clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObject(mesh, false);
+  if (hits.length) sculpt(hits[0]);
+});
+
+addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    undo();
+  }
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+updateSliders();
+loadMesh();
+(function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+})();
+</script>
+</body>
+</html>

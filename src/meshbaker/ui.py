@@ -17,7 +17,13 @@ from pathlib import Path
 
 import gradio as gr
 import pandas as pd
+from fastapi import Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
+from . import editor as editor_mod
+from .blender_runner import find_blender
 from .config import load_config
 from .pipeline import Pipeline
 from .spec import build_spec, form_values, parse_brief
@@ -29,9 +35,11 @@ HOLE_COLUMNS = ["X (mm)", "Y (mm)", "Ø (mm)", "Pasante", "Fondo (mm)"]
 EMPTY_HOLES = pd.DataFrame(
     [[None, None, None, False, None] for _ in range(MAX_HOLES)], columns=HOLE_COLUMNS
 )
+EDITOR_ROOT = CONFIG.output.path() / "editor"
 MODE_LABELS = {
     "parametric": "paramétrica (sin LLM)",
     "relief": "relieve (sin LLM)",
+    "figure": "figura 3D (TripoSR)",
     "llm": "codegen LLM",
 }
 
@@ -199,6 +207,7 @@ def generate(name, x, y, z, shape, wall, table, profile_name, progress=gr.Progre
         report,
         files,
         status,
+        str(result.stl),
     )
 
 
@@ -234,12 +243,76 @@ def generate_relief(image_path, width, base, relief, invert, progress=gr.Progres
         report,
         files,
         status,
+        str(result.stl),
     )
+
+
+def generate_figure(image_path, height, remove_bg, resolution, progress=gr.Progress()):
+    if not image_path:
+        raise gr.Error("Sube una foto.")
+
+    from .figure import available, install_hint
+
+    if not available():
+        raise gr.Error(install_hint())
+
+    def on_progress(message: str) -> None:
+        progress(0.5, desc=message)
+
+    pipeline = Pipeline(CONFIG, progress=on_progress)
+    try:
+        result = pipeline.generate_figure(
+            image_path,
+            height_mm=height,
+            remove_bg=bool(remove_bg),
+            resolution=int(resolution),
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(str(exc)) from exc
+
+    if not result.ok:
+        raise gr.Error(
+            f"No se pudo validar la figura tras {result.attempts} intentos.\n{result.error}"
+        )
+
+    code = result.script_path.read_text(encoding="utf-8") if result.script_path.exists() else ""
+    report, spec_json, files, status = _result_outputs(result)
+    return (
+        str(result.stl),
+        str(result.preview) if result.preview else None,
+        code,
+        spec_json,
+        report,
+        files,
+        "Figura 3D · " + status,
+        str(result.stl),
+    )
+
+
+def editor_frame(token: str) -> str:
+    return (
+        '<iframe src="/meshbaker-static/editor.html?mesh='
+        + token
+        + '" style="width:100%;height:680px;border:0;border-radius:12px;'
+        'background:#16161d" allow="fullscreen"></iframe>'
+    )
+
+
+def open_editor(stl_file, last_stl):
+    path = stl_file or last_stl
+    if not path:
+        raise gr.Error("Sube un STL o genera una pieza primero.")
+    if not str(path).lower().endswith(".stl"):
+        raise gr.Error("El archivo tiene que ser .stl")
+    try:
+        token = editor_mod.create_session(EDITOR_ROOT, path)
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(str(exc)) from exc
+    return editor_frame(token)
 
 
 def shutdown():
     """Apaga el servidor y cierra el proceso lanzador."""
-
     def _stop() -> None:
         time.sleep(0.4)
         os._exit(0)
@@ -251,10 +324,12 @@ def shutdown():
 with gr.Blocks(title="MeshBaker") as demo:
     with gr.Row():
         with gr.Column(scale=9):
-            gr.Markdown("# MeshBaker\n*Piezas mecánicas y relieves, listos para imprimir.*")
+            gr.Markdown("# MeshBaker\n*Piezas mecánicas, relieves, figuras y editor.*")
         with gr.Column(scale=1, min_width=170):
             stop_button = gr.Button("Detener y cerrar", variant="stop")
             stop_status = gr.Markdown()
+
+    last_stl = gr.State(None)
 
     with gr.Tabs():
         with gr.Tab("Piezas mecánicas"):
@@ -367,6 +442,70 @@ with gr.Blocks(title="MeshBaker") as demo:
                     with gr.Accordion("Informe de malla", open=False):
                         relief_report = gr.Code(language="json", label="report.json")
 
+            with gr.Accordion(
+                "Figura 3D desde foto (TripoSR · 1-3 min · CPU)", open=False
+            ):
+                gr.Markdown(
+                    "Reconstruye una figura desde una sola foto. La cara oculta "
+                    "es inventada: vale para decoración, no para piezas que "
+                    "tengan que encajar. La primera vez descarga ~1,5 GB."
+                )
+                with gr.Row():
+                    figure_image = gr.Image(type="filepath", label="Foto")
+                    with gr.Column():
+                        figure_height = gr.Number(
+                            label="Tamaño máximo (mm)",
+                            value=80,
+                            minimum=5,
+                            info="La dimensión mayor de la figura.",
+                        )
+                        figure_remove_bg = gr.Checkbox(
+                            label="Quitar el fondo", value=True
+                        )
+                        figure_resolution = gr.Slider(
+                            128, 320, value=256, step=32, label="Resolución de malla"
+                        )
+                        figure_button = gr.Button(
+                            "Generar figura 3D", variant="primary"
+                        )
+                figure_status = gr.Markdown()
+                with gr.Row():
+                    figure_model = gr.Model3D(
+                        label="Visor 3D", clear_color=(0.09, 0.09, 0.11, 1.0)
+                    )
+                    figure_preview = gr.Image(label="Preview", interactive=False)
+                figure_files = gr.File(label="Descargas", file_count="multiple")
+                with gr.Accordion("Código generado", open=False):
+                    figure_code = gr.Code(language="python", label="script.py")
+                with gr.Accordion("Especificación", open=False):
+                    figure_spec = gr.Code(language="json", label="spec.json")
+                with gr.Accordion("Informe de malla", open=False):
+                    figure_report = gr.Code(language="json", label="report.json")
+
+        with gr.Tab("Editor 3D"):
+            gr.Markdown(
+                "Carga un STL y retoca la superficie con el pincel: **Tirar** "
+                "saca material, **Empujar** lo mete. Al guardar, Blender valida "
+                "la malla y exporta el STL definitivo."
+            )
+            with gr.Row():
+                editor_file = gr.File(
+                    label="Archivo STL", file_types=[".stl"], type="filepath"
+                )
+                editor_last = gr.Button("Editar el último STL generado")
+            editor_html = gr.HTML(
+                "<div style='height:680px;display:flex;align-items:center;"
+                "justify-content:center;color:#9a9aae;border:1px dashed #3a3a4d;"
+                "border-radius:12px'>Sube un STL, o genera una pieza y pulsa "
+                "«Editar el último STL generado».</div>"
+            )
+            editor_file.upload(
+                open_editor, inputs=[editor_file, last_stl], outputs=editor_html
+            )
+            editor_last.click(
+                open_editor, inputs=[editor_file, last_stl], outputs=editor_html
+            )
+
     prefill_button.click(
         prefill,
         inputs=[image, brief, profile],
@@ -375,7 +514,7 @@ with gr.Blocks(title="MeshBaker") as demo:
     run_button.click(
         generate,
         inputs=[name, x, y, z, shape, wall, holes, profile],
-        outputs=[model, preview, code, spec, report, files, status],
+        outputs=[model, preview, code, spec, report, files, status, last_stl],
     )
     relief_button.click(
         generate_relief,
@@ -388,18 +527,91 @@ with gr.Blocks(title="MeshBaker") as demo:
             relief_report,
             relief_files,
             relief_status,
+            last_stl,
+        ],
+    )
+    figure_button.click(
+        generate_figure,
+        inputs=[figure_image, figure_height, figure_remove_bg, figure_resolution],
+        outputs=[
+            figure_model,
+            figure_preview,
+            figure_code,
+            figure_spec,
+            figure_report,
+            figure_files,
+            figure_status,
+            last_stl,
         ],
     )
     stop_button.click(shutdown, outputs=stop_status)
 
 
+# queue() recrea la app: hay que llamarlo antes de montar estaticos y rutas.
+demo.queue()
+
+STATIC_DIR = Path(__file__).parent / "static"
+demo.app.mount(
+    "/meshbaker-static", StaticFiles(directory=str(STATIC_DIR)), name="meshbaker-static"
+)
+BLENDER = find_blender(CONFIG.blender.executable)
+ALLOWED_FILES = {"piece.stl", "preview.png", "edited.stl", "spec.json", "report.json"}
+
+
+@demo.app.get("/meshbaker/editor/{token}/input.stl")
+def _editor_input(token: str):
+    try:
+        session = editor_mod.session_dir(EDITOR_ROOT, token)
+    except ValueError:
+        return JSONResponse({"error": "sesion invalida"}, status_code=404)
+    return FileResponse(session / "input.stl", media_type="model/stl")
+
+
+@demo.app.get("/meshbaker/editor/{token}/{name}")
+def _editor_file(token: str, name: str):
+    if name not in ALLOWED_FILES:
+        return JSONResponse({"error": "no permitido"}, status_code=404)
+    try:
+        session = editor_mod.session_dir(EDITOR_ROOT, token)
+    except ValueError:
+        return JSONResponse({"error": "sesion invalida"}, status_code=404)
+    path = session / name
+    if not path.exists():
+        return JSONResponse({"error": "no existe"}, status_code=404)
+    media = {
+        "stl": "model/stl",
+        "png": "image/png",
+        "json": "application/json",
+    }.get(path.suffix.lstrip("."), "application/octet-stream")
+    return FileResponse(path, media_type=media)
+
+
+@demo.app.post("/meshbaker/editor/{token}/save")
+async def _editor_save(token: str, request: Request):
+    body = await request.body()
+    try:
+        result = await run_in_threadpool(
+            editor_mod.validate,
+            EDITOR_ROOT,
+            token,
+            body,
+            BLENDER,
+            CONFIG.blender.timeout_s,
+            CONFIG.blender.preview_resolution,
+        )
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "errors": [str(exc)]}, status_code=404)
+    return JSONResponse(result)
+
+
 def launch(port: int = 7860, open_browser: bool = True) -> None:
     """Arranca el panel y lo mantiene vivo hasta que se pare desde la UI o Ctrl+C."""
-    demo.queue().launch(
+    demo.launch(
         server_name="127.0.0.1",
         server_port=port,
         show_error=True,
         prevent_thread_lock=True,
+        _app=demo.app,
     )
     url = f"http://127.0.0.1:{port}/"
     if open_browser:

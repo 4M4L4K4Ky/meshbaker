@@ -204,6 +204,70 @@ class Pipeline:
             mode="relief",
         )
 
+    def generate_figure(
+        self,
+        image: str | Path,
+        height_mm: float = 80.0,
+        remove_bg: bool = True,
+        resolution: int = 256,
+        out_dir: str | Path | None = None,
+        render_preview: bool | None = None,
+    ) -> GenerationResult:
+        """Reconstruye una figura desde una foto con TripoSR (extra figure)."""
+        from .figure import build_import_script, generate_mesh
+
+        image_path = self._check_image(image)
+        height = float(height_mm)
+        if height <= 0:
+            raise ValueError("El alto debe ser mayor que 0")
+
+        job_dir = self._job_dir(out_dir, f"figura-{image_path.stem}")
+        shutil.copy2(image_path, job_dir / f"input{image_path.suffix.lower()}")
+
+        self._say("2/3 Figura: reconstruyendo con TripoSR...")
+        info = generate_mesh(
+            image_path,
+            job_dir,
+            height_mm=height,
+            remove_bg=remove_bg,
+            resolution=resolution,
+            progress=self._say,
+        )
+
+        x, y, z = info["dimensions_mm"]
+        spec = {
+            "object_name": "Figura",
+            "summary": (
+                f"Figura reconstruida con TripoSR: {x:.1f}x{y:.1f}x{z:.1f} mm."
+            ),
+            "units": "mm",
+            "dimensions_mm": {
+                "x": round(x, 3),
+                "y": round(y, 3),
+                "z": round(z, 3),
+            },
+            "wall_thickness_mm": None,
+            "features": [],
+            "tolerances_mm": {"general": 0.1, "holes": 0.05},
+            "print_orientation": "La que genero el modelo",
+            "assumptions": [
+                "Reconstruccion aproximada desde una sola foto; la cara oculta "
+                "es inventada y no es dimensional."
+            ],
+        }
+        spec_text = json.dumps(spec, ensure_ascii=False, indent=2)
+        self._say("3/3 Validando y exportando la figura...")
+        code = build_import_script(info["stl"])
+        return self._run(
+            spec,
+            spec_text,
+            spec["summary"],
+            job_dir,
+            code,
+            render_preview,
+            mode="figure",
+        )
+
     # ------------------------------------------------------------- internos
 
     def _unload_vision(self) -> None:

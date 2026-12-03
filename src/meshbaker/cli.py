@@ -71,6 +71,7 @@ def _print_result(result) -> int:
         labels = {
             "parametric": "parametrico (sin LLM)",
             "relief": "relieve (sin LLM)",
+            "figure": "figura 3D (TripoSR)",
             "llm": "codegen LLM",
         }
         print(f"Modo:    {labels.get(result.mode, result.mode)}")
@@ -115,6 +116,20 @@ def cmd_relief(args: argparse.Namespace) -> int:
         base_mm=args.base,
         relief_mm=args.relief,
         invert=args.invert,
+        out_dir=args.out,
+        render_preview=not args.no_preview,
+    )
+    return _print_result(result)
+
+
+def cmd_figure(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    pipeline = Pipeline(config, args.profile, progress=lambda msg: print(msg, flush=True))
+    result = pipeline.generate_figure(
+        args.image,
+        height_mm=args.size,
+        remove_bg=not args.no_remove_bg,
+        resolution=args.resolution,
         out_dir=args.out,
         render_preview=not args.no_preview,
     )
@@ -201,6 +216,23 @@ def build_parser() -> argparse.ArgumentParser:
     relief.add_argument("-o", "--out", type=Path, help="directorio de salida")
     relief.add_argument("--no-preview", action="store_true", help="omite el render")
     relief.set_defaults(func=cmd_relief)
+
+    figure = sub.add_parser(
+        "figure", help="reconstruye una figura 3D desde una foto (TripoSR)"
+    )
+    figure.add_argument("-i", "--image", required=True, type=Path)
+    figure.add_argument(
+        "-s", "--size", type=float, default=80.0, help="tamano maximo en mm"
+    )
+    figure.add_argument(
+        "--resolution", type=int, default=256, help="resolucion de la malla"
+    )
+    figure.add_argument(
+        "--no-remove-bg", action="store_true", help="no quita el fondo de la foto"
+    )
+    figure.add_argument("-o", "--out", type=Path, help="directorio de salida")
+    figure.add_argument("--no-preview", action="store_true", help="omite el render")
+    figure.set_defaults(func=cmd_figure)
 
     ui = sub.add_parser("ui", help="abre el panel en el navegador")
     ui.add_argument("--port", type=int, default=7860, help="puerto local (7860)")
