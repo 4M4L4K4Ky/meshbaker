@@ -5,7 +5,7 @@ description = "Photo + prompt to printable STL, powered by Blender"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "Joaquin Castro" }]
+authors = [{ name = "amalakaky developer" }]
 dependencies = [
     "openai>=1.60",
     "pydantic>=2.7",
@@ -31,3 +31,4 @@ packages = ["src/meshbaker"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+markers = ["blender: requiere Blender instalado"]
