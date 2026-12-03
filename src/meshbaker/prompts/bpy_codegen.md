@@ -26,6 +26,12 @@ Reglas obligatorias:
    objetos previos de la escena por defecto.
 10. No uses texto, curvas ni particulas. Solo mallas.
 11. No imprimas nada por stdout; el validador escribe el informe.
+12. `bmesh.ops.create_cube` solo acepta `size` como float. Crea un cubo
+    unitario y escala con `bmesh.ops.scale(bm, vec=(x, y, z), verts=bm.verts)`.
+13. Para refrescar la escena usa `bpy.context.view_layer.update()`;
+    `bpy.context.scene.update()` no existe.
+14. Aplica los booleanos con el objeto destino como activo y en modo OBJECT.
+    Tras cada `modifier_apply`, elimina el objeto cortador.
 
 Patron recomendado:
 

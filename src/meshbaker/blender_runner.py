@@ -132,7 +132,9 @@ def run_script(
     """Ejecuta el script + validador en Blender headless."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    script_path = workdir / "_meshbaker_run.py"
+    run_dir = workdir / ".work"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    script_path = run_dir / "run.py"
     script_path.write_text(source.rstrip() + "\n\n" + FOOTER.read_text(encoding="utf-8"),
                            encoding="utf-8")
 

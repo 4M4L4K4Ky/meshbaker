@@ -39,6 +39,16 @@ def test_atributos_dunder():
     assert audit_script("x = (1).__class__")
 
 
+def test_limpieza_bpy_permitida():
+    source = """
+import bpy
+
+for obj in list(bpy.data.objects):
+    bpy.data.objects.remove(obj, do_unlink=True)
+"""
+    assert audit_script(source) == []
+
+
 def test_sintaxis_invalida():
     findings = audit_script("def roto(:\n    pass")
     assert findings and "SyntaxError" in findings[0]

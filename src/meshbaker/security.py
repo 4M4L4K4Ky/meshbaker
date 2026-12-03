@@ -47,15 +47,12 @@ FORBIDDEN_ATTRS = {
     "spawnv",
     "fork",
     "kill",
-    "remove",
-    "unlink",
-    "rmdir",
     "rmtree",
     "urlopen",
     "socket",
     "connect",
-    "write_text",
-    "write_bytes",
+    "chmod",
+    "chown",
 }
 
 

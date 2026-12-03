@@ -10,6 +10,8 @@ profiles:
     code_model: qwen3.5:9b
     # Ollama reserva el KV entero al cargar. Con 12 GB de VRAM:
     # 8B + 16K ~ 8,5 GB | 9B + 16K ~ 8,9 GB. No subir a 64K.
+    # OJO: el endpoint /v1 ignora num_ctx. Estos valores son informativos;
+    # para fijarlo de verdad crea variantes con Modelfile (ver README).
     vision_num_ctx: 16384
     code_num_ctx: 16384
     temperature: 0.0

@@ -2,6 +2,8 @@ import pytest
 
 from meshbaker.blender_runner import find_blender, run_script
 
+pytestmark = pytest.mark.blender
+
 CUBE_SCRIPT = """
 import bpy
 import bmesh
