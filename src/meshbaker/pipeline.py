@@ -34,7 +34,11 @@ class GenerationResult:
     report: dict | None = None
     error: str | None = None
     spec: dict | None = None
-    parametric: bool = False
+    mode: str = "llm"
+
+    @property
+    def parametric(self) -> bool:
+        return self.mode == "parametric"
 
 
 def _slug(text: str, limit: int = 40) -> str:
@@ -63,9 +67,16 @@ class Pipeline:
     ):
         self.config = config
         self.profile = config.profile(profile_name)
-        self.client = LLMClient(self.profile)
+        self._client: LLMClient | None = None
         self.blender = find_blender(config.blender.executable)
         self._log = progress or (lambda message: None)
+
+    @property
+    def client(self) -> LLMClient:
+        """Se crea solo si hace falta: relieve y parametrico no usan LLM."""
+        if self._client is None:
+            self._client = LLMClient(self.profile)
+        return self._client
 
     def _say(self, message: str) -> None:
         self._log(message)
@@ -105,7 +116,9 @@ class Pipeline:
 
         self._say("2/3 Codigo: generando script bpy con %s..." % self.profile.code_model)
         code = self.client.extract_code(self.client.generate_code(spec_text, brief))
-        return self._run(spec, spec_text, brief, job_dir, code, render_preview, False)
+        return self._run(
+            spec, spec_text, brief, job_dir, code, render_preview, mode="llm"
+        )
 
     def generate_from_spec(
         self,
@@ -135,7 +148,61 @@ class Pipeline:
                 "2/3 Codigo: generando script bpy con %s..." % self.profile.code_model
             )
             code = self.client.extract_code(self.client.generate_code(spec_text, text))
-        return self._run(spec, spec_text, text, job_dir, code, render_preview, parametric)
+        return self._run(
+            spec,
+            spec_text,
+            text,
+            job_dir,
+            code,
+            render_preview,
+            mode="parametric" if parametric else "llm",
+        )
+
+    def generate_relief(
+        self,
+        image: str | Path,
+        width_mm: float,
+        base_mm: float = 2.0,
+        relief_mm: float = 3.0,
+        invert: bool = False,
+        out_dir: str | Path | None = None,
+        render_preview: bool | None = None,
+    ) -> GenerationResult:
+        """Genera un relieve/litofania desde una foto, sin LLM."""
+        from .relief import build_relief_script, prepare_heightmap, relief_spec
+
+        image_path = self._check_image(image)
+        width = float(width_mm)
+        base = float(base_mm)
+        relief = float(relief_mm)
+        if width <= 0:
+            raise ValueError("El ancho debe ser mayor que 0")
+        if base <= 0:
+            raise ValueError("La base debe ser mayor que 0")
+        if relief <= 0:
+            raise ValueError("El relieve debe ser mayor que 0")
+
+        job_dir = self._job_dir(out_dir, f"relieve-{image_path.stem}")
+        shutil.copy2(image_path, job_dir / f"input{image_path.suffix.lower()}")
+        heightmap = job_dir / "heightmap.png"
+        src_w, src_h = prepare_heightmap(image_path, heightmap)
+        height_mm = width * src_h / src_w
+
+        spec = relief_spec(width, height_mm, base, relief)
+        spec_text = json.dumps(spec, ensure_ascii=False, indent=2)
+        brief = spec["summary"]
+
+        self._say("2/3 Codigo: construyendo relieve desde la imagen...")
+        code = build_relief_script(heightmap, width, base, relief, invert)
+        return self._run(
+            spec,
+            spec_text,
+            brief,
+            job_dir,
+            code,
+            render_preview,
+            mode="relief",
+        )
 
     # ------------------------------------------------------------- internos
 
@@ -167,7 +234,7 @@ class Pipeline:
         job_dir: Path,
         code: str,
         render_preview: bool | None,
-        parametric: bool,
+        mode: str = "llm",
     ) -> GenerationResult:
         spec_path = job_dir / "spec.json"
         spec_path.write_text(
@@ -233,7 +300,7 @@ class Pipeline:
             report=result.report if result else None,
             error=error,
             spec=spec,
-            parametric=parametric,
+            mode=mode,
         )
 
     def _new_job_dir(self, brief: str) -> Path:

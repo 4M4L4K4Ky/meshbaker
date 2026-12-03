@@ -68,7 +68,12 @@ def _print_result(result) -> int:
     print(f"Trabajo: {result.job_dir}")
     print(f"Intentos: {result.attempts}")
     if result.ok:
-        print(f"Modo:    {'parametrico (sin LLM)' if result.parametric else 'codegen LLM'}")
+        labels = {
+            "parametric": "parametrico (sin LLM)",
+            "relief": "relieve (sin LLM)",
+            "llm": "codegen LLM",
+        }
+        print(f"Modo:    {labels.get(result.mode, result.mode)}")
         print(f"STL:     {result.stl}")
         print(f"Preview: {result.preview}")
         print(f"Script:  {result.script_path}")
@@ -97,6 +102,21 @@ def cmd_build(args: argparse.Namespace) -> int:
         out_dir=args.out,
         render_preview=not args.no_preview,
         deterministic=not args.llm,
+    )
+    return _print_result(result)
+
+
+def cmd_relief(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    pipeline = Pipeline(config, args.profile, progress=lambda msg: print(msg, flush=True))
+    result = pipeline.generate_relief(
+        args.image,
+        args.width,
+        base_mm=args.base,
+        relief_mm=args.relief,
+        invert=args.invert,
+        out_dir=args.out,
+        render_preview=not args.no_preview,
     )
     return _print_result(result)
 
@@ -171,6 +191,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--llm", action="store_true", help="usa codegen aunque la pieza sea parametrica"
     )
     build.set_defaults(func=cmd_build)
+
+    relief = sub.add_parser("relief", help="genera un relieve o litofania desde una foto")
+    relief.add_argument("-i", "--image", required=True, type=Path)
+    relief.add_argument("-w", "--width", type=float, default=120.0, help="ancho en mm")
+    relief.add_argument("--base", type=float, default=2.0, help="base en mm")
+    relief.add_argument("--relief", type=float, default=3.0, help="altura del relieve en mm")
+    relief.add_argument("--invert", action="store_true", help="invierte claros y oscuros")
+    relief.add_argument("-o", "--out", type=Path, help="directorio de salida")
+    relief.add_argument("--no-preview", action="store_true", help="omite el render")
+    relief.set_defaults(func=cmd_relief)
 
     ui = sub.add_parser("ui", help="abre el panel en el navegador")
     ui.add_argument("--port", type=int, default=7860, help="puerto local (7860)")

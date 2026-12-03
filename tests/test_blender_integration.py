@@ -2,9 +2,11 @@ import json
 import math
 
 import pytest
+from PIL import Image
 
 from meshbaker.blender_runner import find_blender, run_script
 from meshbaker.builder import build_script
+from meshbaker.relief import build_relief_script, prepare_heightmap, relief_spec
 from meshbaker.spec import build_spec
 
 pytestmark = pytest.mark.blender
@@ -154,3 +156,31 @@ def test_parametrizado_agujero_ciego(tmp_path):
     assert hole["ok"], hole
     assert hole["through"] is False
     assert hole["bottom_z"] == pytest.approx(4.0, abs=0.2)
+
+
+def test_parametrizado_relieve(tmp_path):
+    blender = _blender_or_skip()
+    source = tmp_path / "foto.png"
+    image = Image.new("L", (32, 24))
+    image.putdata([int(255 * (y / 23)) for y in range(24) for _ in range(32)])
+    image.save(source)
+
+    heightmap = tmp_path / "heightmap.png"
+    prepare_heightmap(source, heightmap, max_side=32)
+    spec = relief_spec(40.0, 30.0, 2.0, 3.0)
+    (tmp_path / "spec.json").write_text(
+        json.dumps(spec, ensure_ascii=False), encoding="utf-8"
+    )
+    result = run_script(
+        build_relief_script(heightmap, 40.0, 2.0, 3.0),
+        tmp_path,
+        blender,
+        timeout_s=120,
+        render_preview=False,
+    )
+    assert result.ok, result.feedback
+    assert result.report["status"] == "ok"
+    assert result.report["objects"][0]["non_manifold_edges"] == 0
+    area = 40.0 * 30.0
+    assert result.report["volume_mm3"] > area * 2.0
+    assert result.report["volume_mm3"] < area * 5.0

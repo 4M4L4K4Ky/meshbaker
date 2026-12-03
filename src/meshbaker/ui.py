@@ -1,8 +1,8 @@
 """Interfaz web (Gradio) de MeshBaker.
 
-Dos caminos:
-- Formulario: medidas + taladros -> geometria determinista, sin LLM.
-- Foto: la vision rellena el formulario y el usuario lo revisa.
+Dos pestanas:
+- Piezas mecanicas: formulario determinista (caja, hueca, taladros).
+- Figuras y relieves: foto -> relieve/litofania, sin LLM.
 """
 
 from __future__ import annotations
@@ -29,6 +29,11 @@ HOLE_COLUMNS = ["X (mm)", "Y (mm)", "Ø (mm)", "Pasante", "Fondo (mm)"]
 EMPTY_HOLES = pd.DataFrame(
     [[None, None, None, False, None] for _ in range(MAX_HOLES)], columns=HOLE_COLUMNS
 )
+MODE_LABELS = {
+    "parametric": "paramétrica (sin LLM)",
+    "relief": "relieve (sin LLM)",
+    "llm": "codegen LLM",
+}
 
 
 def _blank(value) -> bool:
@@ -143,6 +148,17 @@ def prefill(image_path, brief, profile_name):
     )
 
 
+def _result_outputs(result):
+    report = json.dumps(result.report, ensure_ascii=False, indent=2) if result.report else ""
+    spec_json = json.dumps(result.spec, ensure_ascii=False, indent=2) if result.spec else ""
+    files = [p for p in (result.stl, result.script_path, result.spec_path) if p]
+    status = (
+        f"Listo en {result.attempts} intento(s) · {MODE_LABELS.get(result.mode, result.mode)} · "
+        f"volumen {result.report.get('volume_mm3', '?')} mm³"
+    )
+    return report, spec_json, [str(path) for path in files], status
+
+
 def generate(name, x, y, z, shape, wall, table, profile_name, progress=gr.Progress()):
     hollow = str(shape or "").startswith("Hueca")
     if hollow and wall in (None, ""):
@@ -173,21 +189,50 @@ def generate(name, x, y, z, shape, wall, table, profile_name, progress=gr.Progre
             f"No se pudo generar el STL tras {result.attempts} intentos.\n{result.error}"
         )
 
-    report = json.dumps(result.report, ensure_ascii=False, indent=2) if result.report else ""
     code = result.script_path.read_text(encoding="utf-8") if result.script_path.exists() else ""
-    files = [p for p in (result.stl, result.script_path, result.spec_path) if p]
-    mode = "paramétrica (sin LLM)" if result.parametric else "codegen LLM"
-    status = (
-        f"Listo en {result.attempts} intento(s) · geometría {mode} · "
-        f"volumen {result.report.get('volume_mm3', '?')} mm³"
-    )
+    report, spec_json, files, status = _result_outputs(result)
     return (
         str(result.stl),
         str(result.preview) if result.preview else None,
         code,
-        json.dumps(spec, ensure_ascii=False, indent=2),
+        spec_json,
         report,
-        [str(path) for path in files],
+        files,
+        status,
+    )
+
+
+def generate_relief(image_path, width, base, relief, invert, progress=gr.Progress()):
+    if not image_path:
+        raise gr.Error("Sube una foto.")
+
+    def on_progress(message: str) -> None:
+        progress(0.5, desc=message)
+
+    pipeline = Pipeline(CONFIG, progress=on_progress)
+    try:
+        result = pipeline.generate_relief(
+            image_path, width, base_mm=base, relief_mm=relief, invert=invert
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(str(exc)) from exc
+
+    if not result.ok:
+        raise gr.Error(
+            f"No se pudo generar el relieve tras {result.attempts} intentos.\n{result.error}"
+        )
+
+    code = result.script_path.read_text(encoding="utf-8") if result.script_path.exists() else ""
+    report, spec_json, files, status = _result_outputs(result)
+    dims = (result.spec or {}).get("dimensions_mm") or {}
+    status += f" · {dims.get('x', '?')}×{dims.get('y', '?')}×{dims.get('z', '?')} mm"
+    return (
+        str(result.stl),
+        str(result.preview) if result.preview else None,
+        code,
+        spec_json,
+        report,
+        files,
         status,
     )
 
@@ -206,77 +251,121 @@ def shutdown():
 with gr.Blocks(title="MeshBaker") as demo:
     with gr.Row():
         with gr.Column(scale=9):
-            gr.Markdown(
-                "# MeshBaker\n"
-                "Medidas + taladros → STL imprimible. Las piezas de placa con "
-                "taladros se generan de forma **determinista**, sin LLM. La foto "
-                "solo sirve para rellenar el formulario."
-            )
+            gr.Markdown("# MeshBaker\n*Piezas mecánicas y relieves, listos para imprimir.*")
         with gr.Column(scale=1, min_width=170):
             stop_button = gr.Button("Detener y cerrar", variant="stop")
             stop_status = gr.Markdown()
 
-    with gr.Row():
-        with gr.Column(scale=4):
-            with gr.Accordion("1. Referencia (opcional)", open=True):
-                image = gr.Image(type="filepath", label="Imagen de referencia")
-                brief = gr.Textbox(
-                    label="Qué es y qué medidas tiene",
-                    lines=3,
-                    placeholder="Soporte de pared 80x40x15 mm, dos tornillos M4...",
-                )
-                prefill_button = gr.Button("Rellenar formulario desde la imagen")
-                prefill_status = gr.Markdown()
-
-            gr.Markdown("### 2. Medidas (mm)")
-            with gr.Row():
-                name = gr.Textbox(label="Nombre", value="Pieza", scale=2)
-                x = gr.Number(label="X", value=100, minimum=0.1)
-                y = gr.Number(label="Y", value=60, minimum=0.1)
-                z = gr.Number(label="Z", value=8, minimum=0.1)
-            with gr.Row():
-                shape = gr.Radio(
-                    ["Maciza", "Hueca (abierta por arriba)"],
-                    value="Maciza",
-                    label="Tipo",
-                    scale=2,
-                )
-                wall = gr.Number(
-                    label="Pared (mm)",
-                    value=2.0,
-                    minimum=0.1,
-                    info="Grosor de pared cuando el tipo es Hueca.",
-                )
-
+    with gr.Tabs():
+        with gr.Tab("Piezas mecánicas"):
             gr.Markdown(
-                "### 3. Taladros\n"
-                "Posiciones medidas desde la esquina mínima. Marca **Pasante** si "
-                "el taladro atraviesa la pieza; si no, indica el **Fondo** desde "
-                "la cara superior. Deja vacías las filas que no uses."
+                "Medidas + taladros → STL. Las placas y cajas con taladros se "
+                "generan de forma **determinista**, sin LLM. La foto solo rellena "
+                "el formulario."
             )
-            holes = gr.Dataframe(
-                headers=HOLE_COLUMNS,
-                datatype=["number", "number", "number", "bool", "number"],
-                value=EMPTY_HOLES,
-                interactive=True,
-                type="pandas",
-                label="X, Y, diámetro, si atraviesa y fondo del agujero",
+            with gr.Row():
+                with gr.Column(scale=4):
+                    with gr.Accordion("1. Referencia (opcional)", open=True):
+                        image = gr.Image(type="filepath", label="Imagen de referencia")
+                        brief = gr.Textbox(
+                            label="Qué es y qué medidas tiene",
+                            lines=3,
+                            placeholder="Soporte de pared 80x40x15 mm, dos tornillos M4...",
+                        )
+                        prefill_button = gr.Button("Rellenar formulario desde la imagen")
+                        prefill_status = gr.Markdown()
+
+                    gr.Markdown("### 2. Medidas (mm)")
+                    with gr.Row():
+                        name = gr.Textbox(label="Nombre", value="Pieza", scale=2)
+                        x = gr.Number(label="X", value=100, minimum=0.1)
+                        y = gr.Number(label="Y", value=60, minimum=0.1)
+                        z = gr.Number(label="Z", value=8, minimum=0.1)
+                    with gr.Row():
+                        shape = gr.Radio(
+                            ["Maciza", "Hueca (abierta por arriba)"],
+                            value="Maciza",
+                            label="Tipo",
+                            scale=2,
+                        )
+                        wall = gr.Number(
+                            label="Pared (mm)",
+                            value=2.0,
+                            minimum=0.1,
+                            info="Grosor de pared cuando el tipo es Hueca.",
+                        )
+
+                    gr.Markdown(
+                        "### 3. Taladros\n"
+                        "Posiciones medidas desde la esquina mínima. Marca "
+                        "**Pasante** si el taladro atraviesa la pieza; si no, "
+                        "indica el **Fondo** desde la cara superior. Deja vacías "
+                        "las filas que no uses."
+                    )
+                    holes = gr.Dataframe(
+                        headers=HOLE_COLUMNS,
+                        datatype=["number", "number", "number", "bool", "number"],
+                        value=EMPTY_HOLES,
+                        interactive=True,
+                        type="pandas",
+                        label="X, Y, diámetro, si atraviesa y fondo del agujero",
+                    )
+
+                    profile = gr.Dropdown(
+                        PROFILES, value=CONFIG.default_profile, label="Perfil"
+                    )
+                    run_button = gr.Button("Generar STL", variant="primary")
+                    status = gr.Markdown()
+
+                with gr.Column(scale=5):
+                    model = gr.Model3D(
+                        label="Visor 3D", clear_color=(0.09, 0.09, 0.11, 1.0)
+                    )
+                    preview = gr.Image(label="Preview", interactive=False)
+                    files = gr.File(label="Descargas", file_count="multiple")
+                    with gr.Accordion("Código generado", open=False):
+                        code = gr.Code(language="python", label="script.py")
+                    with gr.Accordion("Especificación", open=False):
+                        spec = gr.Code(language="json", label="spec.json")
+                    with gr.Accordion("Informe de malla", open=False):
+                        report = gr.Code(language="json", label="report.json")
+
+        with gr.Tab("Figuras y relieves"):
+            gr.Markdown(
+                "Convierte una foto en un **relieve o litofanía** imprimible: "
+                "las zonas claras quedan más altas y las oscuras más bajas. "
+                "También sirve como base para siluetas y placas decorativas."
             )
+            with gr.Row():
+                with gr.Column(scale=4):
+                    relief_image = gr.Image(type="filepath", label="Foto")
+                    relief_width = gr.Number(
+                        label="Ancho (mm)", value=120, minimum=5
+                    )
+                    relief_base = gr.Number(
+                        label="Base (mm)", value=2.0, minimum=0.4
+                    )
+                    relief_height = gr.Number(
+                        label="Altura del relieve (mm)", value=4.0, minimum=0.4
+                    )
+                    relief_invert = gr.Checkbox(
+                        label="Invertir claros y oscuros", value=False
+                    )
+                    relief_button = gr.Button("Generar relieve", variant="primary")
+                    relief_status = gr.Markdown()
 
-            profile = gr.Dropdown(PROFILES, value=CONFIG.default_profile, label="Perfil")
-            run_button = gr.Button("Generar STL", variant="primary")
-            status = gr.Markdown()
-
-        with gr.Column(scale=5):
-            model = gr.Model3D(label="Visor 3D", clear_color=(0.09, 0.09, 0.11, 1.0))
-            preview = gr.Image(label="Preview", interactive=False)
-            files = gr.File(label="Descargas", file_count="multiple")
-            with gr.Accordion("Código generado", open=False):
-                code = gr.Code(language="python", label="script.py")
-            with gr.Accordion("Especificación", open=False):
-                spec = gr.Code(language="json", label="spec.json")
-            with gr.Accordion("Informe de malla", open=False):
-                report = gr.Code(language="json", label="report.json")
+                with gr.Column(scale=5):
+                    relief_model = gr.Model3D(
+                        label="Visor 3D", clear_color=(0.09, 0.09, 0.11, 1.0)
+                    )
+                    relief_preview = gr.Image(label="Preview", interactive=False)
+                    relief_files = gr.File(label="Descargas", file_count="multiple")
+                    with gr.Accordion("Código generado", open=False):
+                        relief_code = gr.Code(language="python", label="script.py")
+                    with gr.Accordion("Especificación", open=False):
+                        relief_spec = gr.Code(language="json", label="spec.json")
+                    with gr.Accordion("Informe de malla", open=False):
+                        relief_report = gr.Code(language="json", label="report.json")
 
     prefill_button.click(
         prefill,
@@ -287,6 +376,19 @@ with gr.Blocks(title="MeshBaker") as demo:
         generate,
         inputs=[name, x, y, z, shape, wall, holes, profile],
         outputs=[model, preview, code, spec, report, files, status],
+    )
+    relief_button.click(
+        generate_relief,
+        inputs=[relief_image, relief_width, relief_base, relief_height, relief_invert],
+        outputs=[
+            relief_model,
+            relief_preview,
+            relief_code,
+            relief_spec,
+            relief_report,
+            relief_files,
+            relief_status,
+        ],
     )
     stop_button.click(shutdown, outputs=stop_status)
 

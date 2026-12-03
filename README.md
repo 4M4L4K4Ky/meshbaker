@@ -13,6 +13,8 @@ Hay dos caminos:
 - **Foto.** Un VLM extrae una especificación de la imagen y un LLM escribe un
   script de `bpy`/`bmesh`. Blender lo ejecuta en headless con validación y
   bucle de autocorrección.
+- **Relieve.** Una foto se convierte en un relieve o litofanía: cada píxel es
+  una altura y el resultado es un sólido cerrado. Sin LLM.
 
 En la UI la foto no genera directamente: rellena el formulario para que lo
 revises antes de construir.
@@ -100,6 +102,9 @@ uv run meshbaker generate \
   -p "soporte de pared para mando, 80x40x15 mm, dos tornillos M4" \
   -o outputs/soporte
 
+# Relieve o litofanía desde una foto (sin LLM)
+uv run meshbaker relief -i foto.png -w 120 -o outputs/relieve
+
 # Interfaz web
 uv run python app.py
 
@@ -133,6 +138,21 @@ outputs/<job>/
 └── report.json    # auditoría de malla
 ```
 
+## Figuras y relieves
+
+La pestaña **Figuras y relieves** convierte una foto en un relieve o litofanía:
+se reduce a 220 px de lado, cada píxel se vuelve una altura y el sólido se
+cierra con base y paredes. Sale manifold, con preview y el mismo informe de
+malla.
+
+Parámetros: ancho en mm (el alto se calcula con la proporción de la foto),
+grosor de base, altura del relieve e inversión de claros y oscuros.
+
+Esto es un relieve, no una figura 3D. Para convertir la foto de un coche o una
+figurita en una malla orgánica hace falta un modelo de imagen-a-3D (TripoSR,
+Hunyuan3D, TRELLIS): otro pipeline, varios GB de dependencias, lento en CPU y
+con malla que hay que reparar antes de imprimir. No está incluido.
+
 ## Convención de coordenadas
 
 La pieza se coloca en el primer octante: su esquina mínima en `(0,0,0)` y
@@ -165,9 +185,10 @@ meshbaker/
 ├── config.yaml            # perfiles local_12gb / api_cloud
 └── src/meshbaker/
     ├── config.py          # carga y validación (Pydantic)
-    ├── ui.py              # panel Gradio
+    ├── ui.py              # panel Gradio (pestañas mecánica / relieve)
     ├── spec.py            # spec del formulario, validación y modo paramétrico
     ├── builder.py         # geometría determinista (caja + taladros)
+    ├── relief.py          # relieve/litofanía desde imagen
     ├── llm_client.py      # cliente OpenAI-compatible
     ├── blender_runner.py  # detección y ejecución headless
     ├── security.py        # saneado AST
