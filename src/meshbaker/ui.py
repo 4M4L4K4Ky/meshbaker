@@ -1,0 +1,311 @@
+"""Interfaz web (Gradio) de MeshBaker.
+
+Dos caminos:
+- Formulario: medidas + taladros -> geometria determinista, sin LLM.
+- Foto: la vision rellena el formulario y el usuario lo revisa.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+import gradio as gr
+import pandas as pd
+
+from .config import load_config
+from .pipeline import Pipeline
+from .spec import build_spec, form_values, parse_brief
+
+CONFIG = load_config()
+PROFILES = list(CONFIG.profiles)
+MAX_HOLES = 6
+HOLE_COLUMNS = ["X (mm)", "Y (mm)", "Ø (mm)", "Pasante", "Fondo (mm)"]
+EMPTY_HOLES = pd.DataFrame(
+    [[None, None, None, False, None] for _ in range(MAX_HOLES)], columns=HOLE_COLUMNS
+)
+
+
+def _blank(value) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    if isinstance(value, str) and not value.strip():
+        return True
+    return False
+
+
+def _holes_from_table(table) -> list[dict]:
+    if table is None:
+        return []
+    rows = table.itertuples(index=False, name=None) if hasattr(table, "itertuples") else table
+    holes = []
+    for row in rows:
+        x, y, diameter = row[0], row[1], row[2]
+        if _blank(x) or _blank(y) or _blank(diameter):
+            continue
+        through = row[3] if len(row) > 3 else True
+        through = True if _blank(through) else bool(through)
+        depth = row[4] if len(row) > 4 else None
+        holes.append(
+            {
+                "x": x,
+                "y": y,
+                "diameter": diameter,
+                "through": through,
+                "depth": None if through or _blank(depth) else depth,
+            }
+        )
+    return holes
+
+
+def _holes_to_table(holes: list[list]) -> pd.DataFrame:
+    rows = [list(row) + [None] * (len(HOLE_COLUMNS) - len(row)) for row in holes]
+    rows = [row[: len(HOLE_COLUMNS)] for row in rows[:MAX_HOLES]]
+    rows += [[None] * len(HOLE_COLUMNS) for _ in range(MAX_HOLES - len(rows))]
+    return pd.DataFrame(rows, columns=HOLE_COLUMNS)
+
+
+def _spec_summary(spec: dict) -> str:
+    assumptions = spec.get("assumptions") or []
+    text = f"**{spec.get('object_name', 'Pieza')}** — {spec.get('summary', '')}"
+    if assumptions:
+        text += "\n\n" + "\n".join(f"- {item}" for item in assumptions)
+    return text
+
+
+def prefill(image_path, brief, profile_name):
+    if not image_path:
+        raise gr.Error("Sube una imagen de referencia.")
+    if not brief or not brief.strip():
+        raise gr.Error("Describe la pieza para que la vision sepa que mirar.")
+
+    pipeline = Pipeline(CONFIG, profile_name)
+    try:
+        spec = pipeline.analyze(image_path, brief)
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(str(exc)) from exc
+
+    values = form_values(spec)
+    parsed = parse_brief(brief)
+    taken = []
+    if "dimensions" in parsed:
+        dims = parsed["dimensions"]
+        values["x"] = dims["x"]
+        values["y"] = dims["y"]
+        values["z"] = dims["z"]
+        taken.append(f"{dims['x']:g}×{dims['y']:g}×{dims['z']:g} mm")
+    if "wall" in parsed:
+        values["wall"] = parsed["wall"]
+        values["hollow"] = True
+        taken.append(f"pared {parsed['wall']:g} mm")
+    elif parsed.get("hollow_hint") and not values["hollow"]:
+        values["wall"] = 2.0
+        values["hollow"] = True
+    if "hole_diameter" in parsed:
+        diameter = parsed["hole_diameter"]
+        through = parsed.get("through", False)
+        if values["holes"]:
+            for row in values["holes"]:
+                row[2] = diameter
+                if "through" in parsed:
+                    row[3] = through
+        elif parsed.get("hole_count"):
+            values["holes"] = [
+                [None, None, diameter, through, None]
+                for _ in range(min(parsed["hole_count"], MAX_HOLES))
+            ]
+        taken.append(f"Ø{diameter:g} mm")
+
+    status = _spec_summary(spec)
+    if values["warning"]:
+        status = values["warning"]
+    elif values["hollow"] and values["wall"] == 2.0:
+        status += "\n\nSe propone una pared de 2 mm; ajústala si hace falta."
+    if taken:
+        status += "\n\n**Tomado del texto:** " + ", ".join(taken) + "."
+
+    return (
+        values["object_name"],
+        values["x"],
+        values["y"],
+        values["z"],
+        "Hueca" if values["hollow"] else "Maciza",
+        values["wall"],
+        _holes_to_table(values["holes"]),
+        status,
+    )
+
+
+def generate(name, x, y, z, shape, wall, table, profile_name, progress=gr.Progress()):
+    hollow = str(shape or "").startswith("Hueca")
+    if hollow and wall in (None, ""):
+        raise gr.Error("Para una caja hueca indica el grosor de pared.")
+    try:
+        spec = build_spec(
+            name,
+            x,
+            y,
+            z,
+            holes=_holes_from_table(table),
+            wall_thickness=wall if hollow else None,
+        )
+    except ValueError as exc:
+        raise gr.Error(str(exc)) from exc
+
+    def on_progress(message: str) -> None:
+        progress(0.5, desc=message)
+
+    pipeline = Pipeline(CONFIG, profile_name, progress=on_progress)
+    try:
+        result = pipeline.generate_from_spec(spec)
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(str(exc)) from exc
+
+    if not result.ok:
+        raise gr.Error(
+            f"No se pudo generar el STL tras {result.attempts} intentos.\n{result.error}"
+        )
+
+    report = json.dumps(result.report, ensure_ascii=False, indent=2) if result.report else ""
+    code = result.script_path.read_text(encoding="utf-8") if result.script_path.exists() else ""
+    files = [p for p in (result.stl, result.script_path, result.spec_path) if p]
+    mode = "paramétrica (sin LLM)" if result.parametric else "codegen LLM"
+    status = (
+        f"Listo en {result.attempts} intento(s) · geometría {mode} · "
+        f"volumen {result.report.get('volume_mm3', '?')} mm³"
+    )
+    return (
+        str(result.stl),
+        str(result.preview) if result.preview else None,
+        code,
+        json.dumps(spec, ensure_ascii=False, indent=2),
+        report,
+        [str(path) for path in files],
+        status,
+    )
+
+
+def shutdown():
+    """Apaga el servidor y cierra el proceso lanzador."""
+
+    def _stop() -> None:
+        time.sleep(0.4)
+        os._exit(0)
+
+    threading.Thread(target=_stop, daemon=True).start()
+    return "Cerrando MeshBaker. Puedes cerrar esta pestaña."
+
+
+with gr.Blocks(title="MeshBaker") as demo:
+    with gr.Row():
+        with gr.Column(scale=9):
+            gr.Markdown(
+                "# MeshBaker\n"
+                "Medidas + taladros → STL imprimible. Las piezas de placa con "
+                "taladros se generan de forma **determinista**, sin LLM. La foto "
+                "solo sirve para rellenar el formulario."
+            )
+        with gr.Column(scale=1, min_width=170):
+            stop_button = gr.Button("Detener y cerrar", variant="stop")
+            stop_status = gr.Markdown()
+
+    with gr.Row():
+        with gr.Column(scale=4):
+            with gr.Accordion("1. Referencia (opcional)", open=True):
+                image = gr.Image(type="filepath", label="Imagen de referencia")
+                brief = gr.Textbox(
+                    label="Qué es y qué medidas tiene",
+                    lines=3,
+                    placeholder="Soporte de pared 80x40x15 mm, dos tornillos M4...",
+                )
+                prefill_button = gr.Button("Rellenar formulario desde la imagen")
+                prefill_status = gr.Markdown()
+
+            gr.Markdown("### 2. Medidas (mm)")
+            with gr.Row():
+                name = gr.Textbox(label="Nombre", value="Pieza", scale=2)
+                x = gr.Number(label="X", value=100, minimum=0.1)
+                y = gr.Number(label="Y", value=60, minimum=0.1)
+                z = gr.Number(label="Z", value=8, minimum=0.1)
+            with gr.Row():
+                shape = gr.Radio(
+                    ["Maciza", "Hueca (abierta por arriba)"],
+                    value="Maciza",
+                    label="Tipo",
+                    scale=2,
+                )
+                wall = gr.Number(
+                    label="Pared (mm)",
+                    value=2.0,
+                    minimum=0.1,
+                    info="Grosor de pared cuando el tipo es Hueca.",
+                )
+
+            gr.Markdown(
+                "### 3. Taladros\n"
+                "Posiciones medidas desde la esquina mínima. Marca **Pasante** si "
+                "el taladro atraviesa la pieza; si no, indica el **Fondo** desde "
+                "la cara superior. Deja vacías las filas que no uses."
+            )
+            holes = gr.Dataframe(
+                headers=HOLE_COLUMNS,
+                datatype=["number", "number", "number", "bool", "number"],
+                value=EMPTY_HOLES,
+                interactive=True,
+                type="pandas",
+                label="X, Y, diámetro, si atraviesa y fondo del agujero",
+            )
+
+            profile = gr.Dropdown(PROFILES, value=CONFIG.default_profile, label="Perfil")
+            run_button = gr.Button("Generar STL", variant="primary")
+            status = gr.Markdown()
+
+        with gr.Column(scale=5):
+            model = gr.Model3D(label="Visor 3D", clear_color=(0.09, 0.09, 0.11, 1.0))
+            preview = gr.Image(label="Preview", interactive=False)
+            files = gr.File(label="Descargas", file_count="multiple")
+            with gr.Accordion("Código generado", open=False):
+                code = gr.Code(language="python", label="script.py")
+            with gr.Accordion("Especificación", open=False):
+                spec = gr.Code(language="json", label="spec.json")
+            with gr.Accordion("Informe de malla", open=False):
+                report = gr.Code(language="json", label="report.json")
+
+    prefill_button.click(
+        prefill,
+        inputs=[image, brief, profile],
+        outputs=[name, x, y, z, shape, wall, holes, prefill_status],
+    )
+    run_button.click(
+        generate,
+        inputs=[name, x, y, z, shape, wall, holes, profile],
+        outputs=[model, preview, code, spec, report, files, status],
+    )
+    stop_button.click(shutdown, outputs=stop_status)
+
+
+def launch(port: int = 7860, open_browser: bool = True) -> None:
+    """Arranca el panel y lo mantiene vivo hasta que se pare desde la UI o Ctrl+C."""
+    demo.queue().launch(
+        server_name="127.0.0.1",
+        server_port=port,
+        show_error=True,
+        prevent_thread_lock=True,
+    )
+    url = f"http://127.0.0.1:{port}/"
+    if open_browser:
+        webbrowser.open(url)
+    print(f"MeshBaker en {url}")
+    print("Detenlo desde el panel o con Ctrl+C.")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("\nCerrando...")

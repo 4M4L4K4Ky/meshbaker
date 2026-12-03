@@ -4,8 +4,10 @@ from meshbaker.builder import build_script
 from meshbaker.spec import (
     brief_from_spec,
     build_spec,
+    form_values,
     holes_from_spec,
     is_parametric,
+    parse_brief,
     validate_spec,
 )
 
@@ -69,12 +71,60 @@ def test_is_parametric_falso_con_taladro_lateral():
     assert not is_parametric(spec)
 
 
-def test_holes_from_spec_ignora_ciegos():
+def test_holes_from_spec_incluye_ciegos():
     spec = _placa()
     spec["features"][0]["through"] = False
+    spec["features"][0]["size_mm"]["depth"] = 3
     holes = holes_from_spec(spec)
-    assert len(holes) == 1
-    assert holes[0]["x"] == 80.0
+    assert len(holes) == 2
+    assert holes[0]["through"] is False
+    assert holes[0]["depth"] == 3
+    assert holes[1]["through"] is True
+
+
+def test_build_spec_agujero_ciego():
+    spec = build_spec(
+        "Placa",
+        100,
+        60,
+        8,
+        holes=[{"x": 20, "y": 30, "diameter": 6, "through": False, "depth": 4}],
+    )
+    hole = spec["features"][0]
+    assert hole["through"] is False
+    assert hole["size_mm"]["depth"] == 4.0
+    assert is_parametric(spec)
+
+
+def test_build_spec_ciego_sin_fondo_usa_mitad():
+    spec = build_spec(
+        "Placa", 100, 60, 8, holes=[{"x": 20, "y": 30, "diameter": 6, "through": False}]
+    )
+    assert spec["features"][0]["size_mm"]["depth"] == 4.0
+
+
+def test_build_spec_ciego_mas_fondo_que_z_es_pasante():
+    spec = build_spec(
+        "Placa",
+        100,
+        60,
+        8,
+        holes=[{"x": 20, "y": 30, "diameter": 6, "through": False, "depth": 8}],
+    )
+    assert spec["features"][0]["through"] is True
+
+
+def test_build_script_ciego():
+    spec = build_spec(
+        "Placa",
+        100,
+        60,
+        8,
+        holes=[{"x": 20, "y": 30, "diameter": 6, "through": False, "depth": 3}],
+    )
+    script = build_script(spec)
+    assert "depth=5," in script
+    assert "(20, 30, 7.5)" in script
 
 
 def test_brief_menciona_taladros():
@@ -95,3 +145,106 @@ def test_build_script_rechaza_no_parametrica():
     spec["features"].append({"type": "fillet", "radius_mm": 3})
     with pytest.raises(ValueError, match="no es parametrica"):
         build_script(spec)
+
+
+def test_build_spec_hueca():
+    spec = build_spec("Caja", 100, 60, 20, wall_thickness=2)
+    shell = [item for item in spec["features"] if item["type"] == "shell"][0]
+    assert shell["wall_mm"] == 2.0
+    assert shell["open_top"] is True
+    assert spec["wall_thickness_mm"] == 2.0
+    assert is_parametric(spec)
+
+
+def test_build_spec_rechaza_pared_mayor_que_z():
+    with pytest.raises(ValueError, match="menor que Z"):
+        build_spec("Caja", 100, 60, 2, wall_thickness=2)
+
+
+def test_build_spec_rechaza_pared_excesiva():
+    with pytest.raises(ValueError, match="demasiado gruesa"):
+        build_spec("Caja", 10, 60, 20, wall_thickness=6)
+
+
+def test_build_script_hueca():
+    script = build_script(build_spec("Caja", 100, 60, 20, wall_thickness=2))
+    assert "MB_cavity" in script
+    assert script.count("boolean_difference(base, cutter)") == 1
+
+
+def test_shell_cerrada_no_es_parametrica():
+    spec = build_spec("Caja", 100, 60, 20, wall_thickness=2)
+    spec["features"][-1]["open_top"] = False
+    assert not is_parametric(spec)
+
+
+def test_form_values_caja_hueca():
+    spec = {
+        "object_name": "caja",
+        "summary": "Caja rectangular para almacenamiento",
+        "dimensions_mm": {"x": 80, "y": 40, "z": 15},
+        "wall_thickness_mm": 1.2,
+        "features": [],
+        "assumptions": [],
+    }
+    values = form_values(spec)
+    assert values["hollow"] is True
+    assert values["wall"] == 1.2
+    assert values["warning"] is None
+
+
+def test_form_values_hueca_por_resumen():
+    spec = {
+        "object_name": "caja",
+        "summary": "Caja hueca para almacenamiento",
+        "dimensions_mm": {"x": 80, "y": 40, "z": 15},
+        "wall_thickness_mm": None,
+        "features": [],
+        "assumptions": [],
+    }
+    values = form_values(spec)
+    assert values["wall"] == 2.0
+    assert values["hollow"] is True
+
+
+def test_form_values_coche_no_representable():
+    spec = {
+        "object_name": "coche",
+        "summary": "Modelo a escala de un coche deportivo",
+        "dimensions_mm": {"x": 80, "y": 40, "z": 20},
+        "wall_thickness_mm": 1.2,
+        "features": [{"type": "wheel"}, {"type": "other"}],
+        "assumptions": ["Es una forma libre decorativa"],
+    }
+    values = form_values(spec)
+    assert values["wall"] is None
+    assert values["holes"] == []
+    assert values["warning"]
+    assert "no es una pieza paramétrica" in values["warning"]
+
+
+def test_parse_brief_cotas_completas():
+    parsed = parse_brief(
+        "Soporte 100x60x8 mm con dos agujeros pasantes de 6 mm y pared 2 mm"
+    )
+    assert parsed["dimensions"] == {"x": 100.0, "y": 60.0, "z": 8.0}
+    assert parsed["wall"] == 2.0
+    assert parsed["hole_diameter"] == 6.0
+    assert parsed["hole_count"] == 2
+    assert parsed["through"] is True
+
+
+def test_parse_brief_m4():
+    parsed = parse_brief("soporte para mando, 80x40x15 mm, dos tornillos M4")
+    assert parsed["hole_diameter"] == 4.0
+    assert parsed["hole_count"] == 2
+    assert "through" not in parsed
+
+
+def test_parse_brief_decimal_con_coma():
+    parsed = parse_brief("caja 80x40x15 mm, pared 1,2 mm")
+    assert parsed["wall"] == 1.2
+
+
+def test_parse_brief_sin_cotas():
+    assert parse_brief("una pieza bonita") == {}

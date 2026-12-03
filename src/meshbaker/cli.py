@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.request
 from pathlib import Path
@@ -100,6 +101,47 @@ def cmd_build(args: argparse.Namespace) -> int:
     return _print_result(result)
 
 
+def cmd_ui(args: argparse.Namespace) -> int:
+    if args.config:
+        os.environ["MESHBAKER_CONFIG"] = str(Path(args.config).expanduser())
+    from .ui import launch
+
+    try:
+        launch(port=args.port, open_browser=not args.no_browser)
+    except OSError as exc:
+        print(
+            f"No se pudo abrir el panel en el puerto {args.port}: {exc}\n"
+            f"Prueba con: meshbaker ui --port {args.port + 1}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def cmd_install_desktop(args: argparse.Namespace) -> int:
+    repo = Path(__file__).resolve().parents[2]
+    launcher = repo / "launch.sh"
+    icon = repo / "docs" / "icon.png"
+    target = Path.home() / ".local" / "share" / "applications" / "meshbaker.desktop"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=MeshBaker\n"
+        "Comment=Generador de STL desde formulario y foto\n"
+        f"Exec={launcher}\n"
+        f"Path={repo}\n"
+        f"Icon={icon}\n"
+        "Terminal=false\n"
+        "Categories=Graphics;3DGraphics;\n",
+        encoding="utf-8",
+    )
+    target.chmod(0o755)
+    print(f"Acceso creado: {target}")
+    print("Busca MeshBaker en el menu de aplicaciones.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meshbaker",
@@ -129,6 +171,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--llm", action="store_true", help="usa codegen aunque la pieza sea parametrica"
     )
     build.set_defaults(func=cmd_build)
+
+    ui = sub.add_parser("ui", help="abre el panel en el navegador")
+    ui.add_argument("--port", type=int, default=7860, help="puerto local (7860)")
+    ui.add_argument("--no-browser", action="store_true", help="no abre el navegador")
+    ui.set_defaults(func=cmd_ui)
+
+    desktop = sub.add_parser(
+        "install-desktop", help="crea el acceso del menu de aplicaciones (Linux)"
+    )
+    desktop.set_defaults(func=cmd_install_desktop)
     return parser
 
 

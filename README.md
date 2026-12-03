@@ -102,7 +102,20 @@ uv run meshbaker generate \
 
 # Interfaz web
 uv run python app.py
+
+# Panel con lanzador: abre el navegador y se detiene desde el propio panel
+./launch.sh
+
+# Equivalente, sin abrir navegador
+uv run meshbaker ui --no-browser
+
+# Acceso en el menu de aplicaciones (Linux)
+uv run meshbaker install-desktop
 ```
+
+En el panel, el botón **Detener y cerrar** apaga el servidor y termina el
+proceso. En Windows el lanzador es `launch.bat` (requiere Python, `uv` y,
+para el modo local, Ollama).
 
 En la UI: rellena medidas y taladros y pulsa **Generar STL**. Si además subes
 una foto, **Rellenar formulario desde la imagen** propone valores que puedes
@@ -145,11 +158,14 @@ usuario sin privilegios si vas a procesar imágenes de terceros.
 
 ```
 meshbaker/
-├── app.py                 # UI Gradio
+├── app.py                 # lanzador del panel
+├── launch.sh              # lanzador Linux (abre el navegador)
+├── launch.bat             # lanzador Windows
 ├── cli.py                 # CLI
 ├── config.yaml            # perfiles local_12gb / api_cloud
 └── src/meshbaker/
     ├── config.py          # carga y validación (Pydantic)
+    ├── ui.py              # panel Gradio
     ├── spec.py            # spec del formulario, validación y modo paramétrico
     ├── builder.py         # geometría determinista (caja + taladros)
     ├── llm_client.py      # cliente OpenAI-compatible

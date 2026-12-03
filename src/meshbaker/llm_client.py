@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import mimetypes
 import re
@@ -16,6 +17,7 @@ from .config import Profile
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 FENCE_RE = re.compile(r"```(?:python|py)?\s*\n?(.*?)```", re.DOTALL)
+MAX_IMAGE_SIDE = 1280
 
 
 class LLMClient:
@@ -35,12 +37,33 @@ class LLMClient:
 
     @staticmethod
     def _image_part(image: Path) -> dict:
-        mime = mimetypes.guess_type(image.name)[0] or "image/png"
-        payload = base64.b64encode(image.read_bytes()).decode("ascii")
-        return {
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{payload}"},
-        }
+        """Reduce la imagen antes de enviarla: menos tokens y mas estable."""
+        try:
+            from PIL import Image
+
+            with Image.open(image) as opened:
+                opened.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.LANCZOS)
+                if opened.mode in ("RGBA", "LA", "P"):
+                    rgba = opened.convert("RGBA")
+                    background = Image.new("RGB", rgba.size, (255, 255, 255))
+                    background.paste(rgba, mask=rgba.split()[-1])
+                    prepared = background
+                else:
+                    prepared = opened.convert("RGB")
+                buffer = io.BytesIO()
+                prepared.save(buffer, format="JPEG", quality=88, optimize=True)
+            payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+            return {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{payload}"},
+            }
+        except Exception:  # noqa: BLE001 - si algo falla, se envia el original
+            mime = mimetypes.guess_type(image.name)[0] or "image/png"
+            payload = base64.b64encode(image.read_bytes()).decode("ascii")
+            return {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{payload}"},
+            }
 
     def _chat(self, model: str, messages: list[dict], json_mode: bool = False) -> str:
         kwargs: dict = {

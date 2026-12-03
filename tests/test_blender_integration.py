@@ -114,3 +114,43 @@ def test_parametrizado_placa_con_dos_taladros(tmp_path):
     assert all(item["ok"] for item in result.report["features"])
     ideal = 100 * 60 * 8 - 2 * math.pi * 3**2 * 8
     assert result.report["volume_mm3"] == pytest.approx(ideal, abs=5.0)
+
+
+def test_parametrizado_caja_hueca(tmp_path):
+    blender = _blender_or_skip()
+    spec = build_spec("Caja", 100, 60, 20, wall_thickness=2)
+    (tmp_path / "spec.json").write_text(
+        json.dumps(spec, ensure_ascii=False), encoding="utf-8"
+    )
+    result = run_script(
+        build_script(spec), tmp_path, blender, timeout_s=120, render_preview=False
+    )
+    assert result.ok, result.feedback
+    ideal = 100 * 60 * 20 - 96 * 56 * 18
+    assert result.report["volume_mm3"] == pytest.approx(ideal, abs=5.0)
+    shell = [item for item in result.report["features"] if item["type"] == "shell"][0]
+    assert shell["ok"], shell
+
+
+def test_parametrizado_agujero_ciego(tmp_path):
+    blender = _blender_or_skip()
+    spec = build_spec(
+        "Placa",
+        100,
+        60,
+        8,
+        holes=[{"x": 50, "y": 30, "diameter": 6, "through": False, "depth": 4}],
+    )
+    (tmp_path / "spec.json").write_text(
+        json.dumps(spec, ensure_ascii=False), encoding="utf-8"
+    )
+    result = run_script(
+        build_script(spec), tmp_path, blender, timeout_s=120, render_preview=False
+    )
+    assert result.ok, result.feedback
+    ideal = 100 * 60 * 8 - math.pi * 3**2 * 4
+    assert result.report["volume_mm3"] == pytest.approx(ideal, abs=5.0)
+    hole = result.report["features"][0]
+    assert hole["ok"], hole
+    assert hole["through"] is False
+    assert hole["bottom_z"] == pytest.approx(4.0, abs=0.2)

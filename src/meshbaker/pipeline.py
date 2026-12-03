@@ -79,8 +79,6 @@ class Pipeline:
             raise ValueError("El prompt no puede estar vacio")
         self._say("Vision: extrayendo especificacion...")
         spec = _extract_json(self.client.extract_spec(image_path, brief))
-        if self.profile.unload_between_phases:
-            self.client.unload(self.profile.vision_model)
         return spec
 
     def generate(
@@ -132,6 +130,7 @@ class Pipeline:
             self._say("2/3 Codigo: geometria parametrica (sin LLM)...")
             code = build_script(spec)
         else:
+            self._unload_vision()
             self._say(
                 "2/3 Codigo: generando script bpy con %s..." % self.profile.code_model
             )
@@ -139,6 +138,11 @@ class Pipeline:
         return self._run(spec, spec_text, text, job_dir, code, render_preview, parametric)
 
     # ------------------------------------------------------------- internos
+
+    def _unload_vision(self) -> None:
+        """Libera la VRAM de vision antes de cargar el modelo de codigo."""
+        if self.profile.unload_between_phases:
+            self.client.unload(self.profile.vision_model)
 
     def _check_image(self, image: str | Path) -> Path:
         image_path = Path(image).expanduser().resolve()

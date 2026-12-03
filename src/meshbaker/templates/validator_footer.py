@@ -112,36 +112,125 @@ def check_features():
         return []
 
     meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+    dims = spec.get("dimensions_mm") or {}
+
+    def first_hit_z(x, y, start_z, step):
+        best = None
+        for obj in meshes:
+            inverse = obj.matrix_world.inverted()
+            origin = inverse @ Vector((x, y, start_z))
+            direction = (inverse.to_3x3() @ Vector((0.0, 0.0, step))).normalized()
+            try:
+                hit, location, _normal, _index = obj.ray_cast(
+                    origin, direction, distance=10000.0
+                )
+            except Exception:
+                continue
+            if not hit:
+                continue
+            world_z = (obj.matrix_world @ location).z
+            if best is None:
+                best = world_z
+            elif step < 0:
+                best = max(best, world_z)
+            else:
+                best = min(best, world_z)
+        return best
+
     results = []
     for feature in spec.get("features") or []:
-        if feature.get("type") != "hole" or not feature.get("through"):
+        kind = feature.get("type")
+        if kind == "shell":
+            wall = feature.get("wall_mm")
+            try:
+                cx = float(dims.get("x")) / 2.0
+                cy = float(dims.get("y")) / 2.0
+                top = float(dims.get("z"))
+            except (TypeError, ValueError):
+                continue
+            if wall is None:
+                continue
+            first_hit = None
+            for obj in meshes:
+                inverse = obj.matrix_world.inverted()
+                origin = inverse @ Vector((cx, cy, top + 10.0))
+                direction = (inverse.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
+                try:
+                    hit, location, _normal, _index = obj.ray_cast(
+                        origin, direction, distance=10000.0
+                    )
+                except Exception:
+                    continue
+                if hit:
+                    world_z = (obj.matrix_world @ location).z
+                    first_hit = world_z if first_hit is None else min(first_hit, world_z)
+            ok = first_hit is not None and first_hit <= float(wall) + 0.5
+            results.append(
+                {
+                    "type": "shell",
+                    "wall_mm": float(wall),
+                    "first_hit_z": None if first_hit is None else round(first_hit, 3),
+                    "ok": ok,
+                    "reason": "" if ok else "la caja no esta hueca por arriba",
+                }
+            )
+            continue
+        if kind != "hole":
             continue
         position = feature.get("position_mm") or [0, 0, 0]
+        size = feature.get("size_mm") or {}
         try:
             x, y = float(position[0]), float(position[1])
+            top = float(dims.get("z"))
         except (TypeError, ValueError, IndexError):
             continue
 
-        blocked = False
-        for obj in meshes:
-            inverse = obj.matrix_world.inverted()
-            origin = inverse @ Vector((x, y, -1.0))
-            direction = (inverse.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+        through = bool(feature.get("through"))
+        diameter = size.get("diameter")
+        extra = {}
+        if through:
+            blocked = first_hit_z(x, y, -1.0, 1.0) is not None
+            ok = not blocked
+            reason = "" if ok else "hay material en el centro del agujero"
+            extra = {"through": True}
+        else:
             try:
-                hit = obj.ray_cast(origin, direction, distance=10000.0)[0]
-            except Exception:
+                depth = float(size.get("depth"))
+            except (TypeError, ValueError):
                 continue
-            if hit:
-                blocked = True
-                break
+            bottom = first_hit_z(x, y, top + 10.0, -1.0)
+            below = first_hit_z(x, y, -1.0, 1.0)
+            expected = top - depth
+            ok = (
+                bottom is not None
+                and below is not None
+                and abs(bottom - expected) <= 0.6
+            )
+            if ok:
+                reason = ""
+            elif below is None:
+                reason = "el agujero atraviesa la pieza (es pasante)"
+            elif bottom is None:
+                reason = "no hay agujero en esa posicion"
+            else:
+                reason = "el fondo esta a %.2f mm y se esperaba %.2f mm" % (
+                    bottom,
+                    expected,
+                )
+            extra = {
+                "through": False,
+                "depth_mm": depth,
+                "bottom_z": None if bottom is None else round(bottom, 3),
+            }
 
         results.append(
             {
                 "type": "hole",
                 "position_mm": [x, y],
-                "diameter_mm": (feature.get("size_mm") or {}).get("diameter"),
-                "ok": not blocked,
-                "reason": "" if not blocked else "hay material en el centro del agujero",
+                "diameter_mm": diameter,
+                "ok": ok,
+                "reason": reason,
+                **extra,
             }
         )
     return results

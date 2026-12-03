@@ -15,6 +15,13 @@ Reglas:
 5. Piensa en imprimibilidad FDM: espesor minimo de pared 1.2 mm, voladizos,
    orientacion recomendada.
 6. "confidence" es un numero entre 0 y 1 sobre la calidad de la extraccion.
+7. "wall_thickness_mm" es null si la pieza es maciza. Solo lo rellenas si la
+   pieza es hueca de verdad (caja, contenedor, tubo, carcasa). No pongas
+   1.2 mm por defecto ni inventes un grosor para una pieza maciza.
+8. Si la imagen es una figura organica o decorativa (coche, figura, animal)
+   sin cotas mecanicas, rellena dimensiones y "summary" pero deja "features"
+   vacio y anade en "assumptions" que es una forma libre no representable
+   como pieza parametrica.
 
 Esquema exacto:
 

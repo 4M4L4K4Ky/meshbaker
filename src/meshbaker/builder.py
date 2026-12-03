@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from .spec import holes_from_spec, is_parametric
+from .spec import holes_from_spec, is_parametric, shell_wall
 
 SEGMENTS = 48
 CLEARANCE_MM = 2.0
@@ -80,22 +80,56 @@ def build_script(spec: Mapping[str, Any]) -> str:
     lines.append('base = mesh_from_bmesh("MB_base", bm)')
     lines.append("")
 
+    wall = shell_wall(spec)
+    if wall:
+        inner_x = x - 2 * wall
+        inner_y = y - 2 * wall
+        # El cortador sobresale por arriba para dejar la caja abierta.
+        inner_z = z - wall + CLEARANCE_MM
+        center_z = wall + inner_z / 2.0
+        lines.append(
+            "# Vaciado: pared %.3f mm, abierto por arriba" % wall
+        )
+        lines.append("bm = bmesh.new()")
+        lines.append("bmesh.ops.create_cube(bm, size=1.0)")
+        lines.append(
+            "bmesh.ops.scale(bm, vec=(%s, %s, %s), verts=bm.verts)"
+            % (_f(inner_x), _f(inner_y), _f(inner_z))
+        )
+        lines.append(
+            "bmesh.ops.translate(bm, vec=(%s, %s, %s), verts=bm.verts)"
+            % (_f(x / 2.0), _f(y / 2.0), _f(center_z))
+        )
+        lines.append('cutter = mesh_from_bmesh("MB_cavity", bm)')
+        lines.append("boolean_difference(base, cutter)")
+        lines.append("")
+
     for index, hole in enumerate(holes_from_spec(spec), start=1):
         radius = hole["diameter"] / 2.0
+        if hole["through"]:
+            cut_depth = z + 2 * CLEARANCE_MM
+            cut_center_z = z / 2.0
+            kind = "pasante"
+        else:
+            blind = float(hole["depth"])
+            cut_depth = blind + CLEARANCE_MM
+            cut_center_z = z - blind / 2.0 + CLEARANCE_MM / 2.0
+            kind = "ciego de %s mm" % _f(blind)
         lines.append(
-            "# Taladro %d: %.3f mm en (%.3f, %.3f)"
-            % (index, hole["diameter"], hole["x"], hole["y"])
+            "# Taladro %d %s: %.3f mm en (%.3f, %.3f)"
+            % (index, kind, hole["diameter"], hole["x"], hole["y"])
         )
         lines.append("bm = bmesh.new()")
         lines.append("bmesh.ops.create_cone(")
         lines.append("    bm, cap_ends=True, cap_tris=False, segments=%d," % SEGMENTS)
         lines.append(
-            "    radius1=%s, radius2=%s, depth=%s," % (_f(radius), _f(radius), _f(depth))
+            "    radius1=%s, radius2=%s, depth=%s,"
+            % (_f(radius), _f(radius), _f(cut_depth))
         )
         lines.append(")")
         lines.append(
             "bmesh.ops.translate(bm, vec=(%s, %s, %s), verts=bm.verts)"
-            % (_f(hole["x"]), _f(hole["y"]), _f(z / 2.0))
+            % (_f(hole["x"]), _f(hole["y"]), _f(cut_center_z))
         )
         lines.append('cutter = mesh_from_bmesh("MB_hole_%d", bm)' % index)
         lines.append("boolean_difference(base, cutter)")
