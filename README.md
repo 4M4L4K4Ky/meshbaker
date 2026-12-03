@@ -201,12 +201,16 @@ retocarlo de tres formas:
 
 - **Pincel**: **Tirar** saca material, **Empujar** lo mete. Radio y fuerza en
   milímetros.
-- **Cambio por texto**: escribe «haz la cabeza más pequeña» o «piernas más
-  cortas». El modelo local traduce la frase a operaciones de escalado o
-  movimiento por franjas de altura (0 = pies, 1 = cabeza) y el navegador las
-  aplica. No genera geometría nueva: son transformaciones deterministas,
-  validadas antes de aplicarse.
-- **Modo funko**: preset de cabeza grande y cuerpo estrecho.
+- **Cambio por texto**: escribe «haz la cabeza más pequeña», «piernas más
+  cortas», «estilo funko» o «que se imprima más rápido». El modelo local
+  traduce la frase a operaciones de escalado, movimiento u orientación por
+  franjas de altura (0 = pies, 1 = cabeza) y el navegador las aplica. No genera
+  geometría nueva: son transformaciones deterministas, validadas antes de
+  aplicarse.
+- **Velocidad de impresión**: «que se imprima más rápido» gira la pieza para
+  que su dimensión menor quede vertical. El HUD muestra la altura y las capas
+  estimadas a 0,2 mm; la forma no cambia. También acepta «reduce la altura»,
+  que sí cambia el tamaño.
 
 Deshacer con Ctrl+Z, volver al original, y **Guardar y validar**: la malla
 vuelve al servidor, Blender la valida y devuelve el STL definitivo y el

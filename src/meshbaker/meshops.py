@@ -31,7 +31,10 @@ def validate_ops(data: Mapping[str, Any]) -> dict:
         raise ValueError("El plan no es un objeto JSON")
     operations = data.get("operations")
     if not isinstance(operations, list) or not operations:
-        raise ValueError("El plan no contiene operaciones")
+        raise ValueError(
+            "El modelo no encontro un cambio de forma en la peticion. "
+            "Prueba con algo como 'laterales rectos' o 'cabeza mas pequena'."
+        )
     if len(operations) > MAX_OPS:
         raise ValueError(f"Demasiadas operaciones (maximo {MAX_OPS})")
 
@@ -83,31 +86,51 @@ def validate_ops(data: Mapping[str, Any]) -> dict:
                     "up_shift_mm": round(shift, 3),
                 }
             )
+        elif kind == "straighten":
+            start = _number(operation.get("height_from"), 0.0, 0.0, 0.95, "height_from")
+            end = _number(operation.get("height_to"), 1.0, 0.05, 1.0, "height_to")
+            if end - start < 0.05:
+                raise ValueError(f"La region {index} es demasiado pequena")
+            reference = str(operation.get("reference") or "max").lower()
+            if reference not in {"max", "median", "min"}:
+                reference = "max"
+            clean.append(
+                {
+                    "op": "straighten",
+                    "height_from": round(start, 3),
+                    "height_to": round(end, 3),
+                    "reference_from": round(
+                        _number(
+                            operation.get("reference_from"),
+                            0.75,
+                            0.0,
+                            1.0,
+                            "reference_from",
+                        ),
+                        3,
+                    ),
+                    "reference_to": round(
+                        _number(
+                            operation.get("reference_to"), 1.0, 0.0, 1.0, "reference_to"
+                        ),
+                        3,
+                    ),
+                    "reference": reference,
+                    "strength": round(
+                        _number(operation.get("strength"), 1.0, 0.2, 1.0, "strength"),
+                        3,
+                    ),
+                }
+            )
+        elif kind == "rotate_min_height":
+            clean.append({"op": "rotate_min_height"})
+        elif kind == "scale_height":
+            factor = _number(operation.get("factor"), 1.0, 0.5, 1.0, "factor")
+            if factor >= 0.999:
+                raise ValueError(f"La escala {index} no reduce la altura")
+            clean.append({"op": "scale_height", "factor": round(factor, 3)})
         else:
             raise ValueError(f"Operacion no permitida: {kind!r}")
 
     summary = str(data.get("summary") or "").strip()[:240]
     return {"summary": summary, "operations": clean}
-
-
-def funko_plan() -> dict:
-    """Preset: cabeza grande y cuerpo estrecho."""
-    return {
-        "summary": "Estilo funko: cabeza grande y cuerpo mas estrecho.",
-        "operations": [
-            {
-                "op": "scale_region",
-                "height_from": 0.0,
-                "height_to": 0.55,
-                "width_factor": 0.78,
-                "height_factor": 1.0,
-            },
-            {
-                "op": "scale_region",
-                "height_from": 0.55,
-                "height_to": 1.0,
-                "width_factor": 1.38,
-                "height_factor": 1.0,
-            },
-        ],
-    }

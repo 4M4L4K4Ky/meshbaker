@@ -65,7 +65,7 @@
   <textarea id="prompt" rows="2" placeholder="haz la cabeza más pequeña"></textarea>
   <div class="row">
     <button id="apply">Aplicar</button>
-    <button id="funko">Modo funko</button>
+    <button id="straight">Lados rectos</button>
   </div>
   <div class="row">
     <button id="save" class="primary">Guardar y validar</button>
@@ -167,7 +167,8 @@ function updateStats() {
   box.getSize(size);
   dimsEl.textContent = `${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} mm`;
   const faces = (geometry.index ? geometry.index.count : geometry.attributes.position.count) / 3;
-  countsEl.textContent = `${geometry.attributes.position.count.toLocaleString()} vértices · ${faces.toLocaleString()} caras`;
+  const layers = Math.ceil(size.y / 0.2);
+  countsEl.textContent = `${geometry.attributes.position.count.toLocaleString()} vértices · ${faces.toLocaleString()} caras · ~${layers} capas`;
 }
 
 function fitCamera() {
@@ -332,6 +333,101 @@ function applyTranslateRegion(from, to, shift) {
   return touched;
 }
 
+function applyStraighten(from, to, refFrom, refTo, reference, strength) {
+  const { lo, hi, band } = regionBounds(from, to);
+  const box = geometry.boundingBox;
+  const cx = (box.min.x + box.max.x) / 2;
+  const cz = (box.min.z + box.max.z) / 2;
+  const yMin = box.min.y;
+  const span = Math.max(box.max.y - yMin, 1e-6);
+  const bins = 40;
+  const radii = new Array(bins).fill(0);
+  const position = geometry.attributes.position;
+  const vertex = new THREE.Vector3();
+
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i);
+    let bin = Math.floor(((vertex.y - yMin) / span) * bins);
+    bin = Math.max(0, Math.min(bins - 1, bin));
+    const radius = Math.hypot(vertex.x - cx, vertex.z - cz);
+    if (radius > radii[bin]) radii[bin] = radius;
+  }
+
+  const first = Math.max(0, Math.floor(refFrom * bins));
+  const last = Math.min(bins - 1, Math.ceil(refTo * bins) - 1);
+  const sample = radii.slice(first, last + 1).filter((r) => r > 1e-6).sort((a, b) => a - b);
+  if (!sample.length) return 0;
+  let target = sample[sample.length - 1];
+  if (reference === 'min') target = sample[0];
+  else if (reference === 'median') target = sample[Math.floor(sample.length / 2)];
+  if (target <= 0) return 0;
+
+  const factors = radii.map((r) => (r > 1e-6 ? target / r : 1));
+  const smooth = factors.map((_, index) => {
+    let sum = 0, count = 0;
+    for (let j = index - 1; j <= index + 1; j++) {
+      if (j >= 0 && j < bins) { sum += factors[j]; count++; }
+    }
+    return sum / count;
+  });
+
+  let touched = 0;
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i);
+    const weight = regionWeight(vertex.y, lo, hi, band);
+    if (weight <= 0) continue;
+    let bin = Math.floor(((vertex.y - yMin) / span) * bins);
+    bin = Math.max(0, Math.min(bins - 1, bin));
+    const factor = 1 + (smooth[bin] - 1) * weight * strength;
+    vertex.x = cx + (vertex.x - cx) * factor;
+    vertex.z = cz + (vertex.z - cz) * factor;
+    position.setXYZ(i, vertex.x, vertex.y, vertex.z);
+    touched++;
+  }
+  position.needsUpdate = true;
+  return touched;
+}
+
+function applyRotateMinHeight() {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  let axis = 'y';
+  let smallest = size.y;
+  if (size.x < smallest) { smallest = size.x; axis = 'x'; }
+  if (size.z < smallest) { smallest = size.z; axis = 'z'; }
+  if (axis === 'y') return 0;
+  if (axis === 'x') {
+    geometry.rotateZ(Math.PI / 2);
+  } else {
+    geometry.rotateX(-Math.PI / 2);
+  }
+  geometry.computeBoundingBox();
+  fitCamera();
+  return geometry.attributes.position.count;
+}
+
+function applyScaleHeight(factor) {
+  geometry.computeBoundingBox();
+  const bottom = geometry.boundingBox.min.y;
+  const position = geometry.attributes.position;
+  const vertex = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    vertex.fromBufferAttribute(position, i);
+    vertex.y = bottom + (vertex.y - bottom) * factor;
+    position.setXYZ(i, vertex.x, vertex.y, vertex.z);
+  }
+  position.needsUpdate = true;
+  return position.count;
+}
+
+function layerInfo() {
+  geometry.computeBoundingBox();
+  const height = geometry.boundingBox.max.y - geometry.boundingBox.min.y;
+  return `${height.toFixed(1)} mm de alto (~${Math.ceil(height / 0.2)} capas a 0,2 mm)`;
+}
+
 function applyPlan(plan) {
   snapshot();
   let touched = 0;
@@ -342,14 +438,21 @@ function applyPlan(plan) {
       );
     } else if (op.op === 'translate_region') {
       touched += applyTranslateRegion(op.height_from, op.height_to, op.up_shift_mm);
+    } else if (op.op === 'straighten') {
+      touched += applyStraighten(
+        op.height_from, op.height_to, op.reference_from, op.reference_to,
+        op.reference, op.strength,
+      );
+    } else if (op.op === 'rotate_min_height') {
+      touched += applyRotateMinHeight();
+    } else if (op.op === 'scale_height') {
+      touched += applyScaleHeight(op.factor);
     }
   }
   geometry.computeVertexNormals();
   updateStats();
-  setStatus(
-    plan.summary || `${plan.operations.length} operación(es) aplicadas.`,
-    'ok',
-  );
+  const summary = plan.summary || `${plan.operations.length} operación(es) aplicadas.`;
+  setStatus(`${summary} · ${layerInfo()}`, 'ok');
   return touched;
 }
 
@@ -377,13 +480,20 @@ async function applyPrompt() {
   }
 }
 
-function applyFunko() {
+function applyStraight() {
   if (!mesh) return;
   applyPlan({
-    summary: 'Estilo funko: cabeza grande y cuerpo estrecho.',
+    summary: 'Laterales enderezados usando como referencia la parte superior.',
     operations: [
-      { op: 'scale_region', height_from: 0, height_to: 0.55, width_factor: 0.78, height_factor: 1 },
-      { op: 'scale_region', height_from: 0.55, height_to: 1, width_factor: 1.38, height_factor: 1 },
+      {
+        op: 'straighten',
+        height_from: 0,
+        height_to: 1,
+        reference_from: 0.75,
+        reference_to: 1,
+        reference: 'max',
+        strength: 1,
+      },
     ],
   });
 }
@@ -448,7 +558,7 @@ document.getElementById('mode-push').onclick = () => {
 };
 document.getElementById('undo').onclick = undo;
 document.getElementById('apply').onclick = applyPrompt;
-document.getElementById('funko').onclick = applyFunko;
+document.getElementById('straight').onclick = applyStraight;
 document.getElementById('reset').onclick = () => {
   if (!confirm('¿Descartar los cambios?')) return;
   resultEl.style.display = 'none';

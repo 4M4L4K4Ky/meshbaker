@@ -1,6 +1,6 @@
 import pytest
 
-from meshbaker.meshops import funko_plan, validate_ops
+from meshbaker.meshops import validate_ops
 
 
 def test_valida_plan_simple():
@@ -72,8 +72,53 @@ def test_rechaza_desplazamiento_cero():
         )
 
 
-def test_plan_funko_es_valido():
-    plan = validate_ops(funko_plan())
-    assert len(plan["operations"]) == 2
-    assert plan["operations"][0]["width_factor"] < 1
-    assert plan["operations"][1]["width_factor"] > 1
+def test_valida_straighten():
+    plan = validate_ops(
+        {
+            "operations": [
+                {
+                    "op": "straighten",
+                    "height_from": 0,
+                    "height_to": 1,
+                    "reference": "min",
+                    "strength": 0,
+                }
+            ]
+        }
+    )
+    operation = plan["operations"][0]
+    assert operation["reference"] == "min"
+    assert operation["strength"] == 0.2
+
+
+def test_straighten_reference_desconocida_cae_en_max():
+    plan = validate_ops(
+        {
+            "operations": [
+                {
+                    "op": "straighten",
+                    "height_from": 0,
+                    "height_to": 1,
+                    "reference": "inventada",
+                }
+            ]
+        }
+    )
+    assert plan["operations"][0]["reference"] == "max"
+
+
+def test_valida_rotate_min_height():
+    plan = validate_ops({"operations": [{"op": "rotate_min_height"}]})
+    assert plan["operations"][0] == {"op": "rotate_min_height"}
+
+
+def test_valida_scale_height():
+    plan = validate_ops(
+        {"operations": [{"op": "scale_height", "factor": 0.7}]}
+    )
+    assert plan["operations"][0]["factor"] == 0.7
+
+
+def test_scale_height_sin_reduccion_falla():
+    with pytest.raises(ValueError, match="no reduce"):
+        validate_ops({"operations": [{"op": "scale_height", "factor": 1.0}]})
