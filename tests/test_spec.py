@@ -9,6 +9,7 @@ from meshbaker.spec import (
     is_parametric,
     parse_brief,
     validate_spec,
+    windows_from_spec,
 )
 
 
@@ -178,6 +179,55 @@ def test_shell_cerrada_no_es_parametrica():
     assert not is_parametric(spec)
 
 
+def _caja_con_ventana():
+    return {
+        "object_name": "Caja",
+        "dimensions_mm": {"x": 120, "y": 90, "z": 75},
+        "features": [
+            {"type": "shell", "wall_mm": 2.5, "open_top": True},
+            {
+                "type": "window",
+                "face": "left",
+                "position_mm": [15, 8],
+                "size_mm": {"width": 56.9, "height": 60.1},
+                "through": True,
+            },
+        ],
+    }
+
+
+def test_ventana_pasante_es_parametrica():
+    spec = _caja_con_ventana()
+    assert is_parametric(spec)
+    windows = windows_from_spec(spec)
+    assert len(windows) == 1
+    assert windows[0]["face"] == "left"
+    assert windows[0]["u"] == 15
+    assert windows[0]["width"] == 56.9
+    assert windows[0]["through"] is True
+
+
+def test_ventana_ciega_necesita_profundidad():
+    spec = _caja_con_ventana()
+    spec["features"][1]["through"] = False
+    assert not is_parametric(spec)
+    spec["features"][1]["depth_mm"] = 2.0
+    assert is_parametric(spec)
+    assert windows_from_spec(spec)[0]["depth"] == 2.0
+
+
+def test_ventana_cara_desconocida_no_es_parametrica():
+    spec = _caja_con_ventana()
+    spec["features"][1]["face"] = "arriba"
+    assert not is_parametric(spec)
+
+
+def test_build_script_ventana():
+    script = build_script(_caja_con_ventana())
+    assert "MB_window_1" in script
+    assert "Ventana 1 en cara left" in script
+
+
 def test_form_values_caja_hueca():
     spec = {
         "object_name": "caja",
@@ -248,3 +298,11 @@ def test_parse_brief_decimal_con_coma():
 
 def test_parse_brief_sin_cotas():
     assert parse_brief("una pieza bonita") == {}
+
+
+def test_ventana_posicion_absoluta_en_tres_ejes():
+    spec = _caja_con_ventana()
+    spec["features"][1]["position_mm"] = [0, 15, 8]
+    windows = windows_from_spec(spec)
+    assert windows[0]["u"] == 15
+    assert windows[0]["v"] == 8

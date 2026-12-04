@@ -244,8 +244,20 @@ try:
 
     to_object_mode()
     meshes = [obj for obj in scene.objects if obj.type == "MESH"]
-    if not meshes:
-        fail("no_mesh", "El script no creo ningun objeto de malla", code=2)
+    named = [obj for obj in meshes if obj.name.startswith("MB_")]
+    if not named:
+        fail(
+            "no_mesh",
+            "El script no creo ninguna pieza con prefijo MB_ (solo quedo la "
+            "escena por defecto)",
+            code=2,
+        )
+    # Quita restos de la escena de fabrica (Cube, etc.) para que no se cuelen
+    # en el STL cuando el script no limpia la escena.
+    for obj in meshes:
+        if obj not in named:
+            bpy.data.objects.remove(obj, do_unlink=True)
+    meshes = named
 
     for obj in meshes:
         obj.hide_set(False)

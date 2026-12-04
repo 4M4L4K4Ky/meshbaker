@@ -71,6 +71,14 @@ def test_malla_abierta_falla(tmp_path):
     assert result.report["status"] == "invalid_mesh"
 
 
+def test_script_vacio_no_exporta_el_cubo_por_defecto(tmp_path):
+    blender = _blender_or_skip()
+    result = run_script("import bpy\n", tmp_path, blender, timeout_s=120, render_preview=False)
+    assert not result.ok
+    assert result.report["status"] == "no_mesh"
+    assert not result.stl
+
+
 def test_pieza_centrada_se_normaliza(tmp_path):
     blender = _blender_or_skip()
     centered = CUBE_SCRIPT.replace(
@@ -184,3 +192,28 @@ def test_parametrizado_relieve(tmp_path):
     area = 40.0 * 30.0
     assert result.report["volume_mm3"] > area * 2.0
     assert result.report["volume_mm3"] < area * 5.0
+
+
+def test_parametrizado_caja_con_ventana(tmp_path):
+    blender = _blender_or_skip()
+    spec = {
+        "object_name": "Caja con ventana",
+        "dimensions_mm": {"x": 120, "y": 90, "z": 75},
+        "features": [
+            {"type": "shell", "wall_mm": 2.5, "open_top": True},
+            {
+                "type": "window",
+                "face": "left",
+                "position_mm": [15, 8],
+                "size_mm": {"width": 56.9, "height": 60.1},
+                "through": True,
+            },
+        ],
+    }
+    result = run_script(
+        build_script(spec), tmp_path, blender, timeout_s=120, render_preview=False
+    )
+    assert result.ok, result.feedback
+    # Caja hueca (101.312 mm3) menos la ventana de 56.9 x 60.1 x 2.5 mm.
+    assert result.report["volume_mm3"] == pytest.approx(92763.0, rel=0.02)
+    assert result.report["bbox_max"] == pytest.approx([120.0, 90.0, 75.0], abs=0.01)

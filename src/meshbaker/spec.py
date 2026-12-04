@@ -263,11 +263,85 @@ def holes_from_spec(spec: Mapping[str, Any]) -> list[dict]:
     return holes
 
 
+WINDOW_FACES = ("left", "right", "front", "back", "top", "bottom")
+
+
+def windows_from_spec(spec: Mapping[str, Any]) -> list[dict]:
+    """Ventanas rectangulares en una cara de la caja.
+
+    `position_mm` es la esquina minima sobre la cara: (Y, Z) en left/right,
+    (X, Z) en front/back y (X, Y) en top/bottom. `width` corre en el primer
+    eje de la cara y `height` en el segundo.
+    """
+    dims = spec.get("dimensions_mm") or {}
+    try:
+        float(dims.get("x"))
+        float(dims.get("y"))
+        float(dims.get("z"))
+    except (TypeError, ValueError):
+        return []
+
+    windows = []
+    for feature in spec.get("features") or []:
+        if feature.get("type") != "window":
+            continue
+        face = str(feature.get("face") or "").lower()
+        if face not in WINDOW_FACES:
+            continue
+        position = feature.get("position_mm") or []
+        size = feature.get("size_mm") or {}
+        try:
+            if len(position) >= 3:
+                px, py, pz = (
+                    float(position[0]),
+                    float(position[1]),
+                    float(position[2]),
+                )
+                if face in ("left", "right"):
+                    u, v = py, pz
+                elif face in ("front", "back"):
+                    u, v = px, pz
+                else:
+                    u, v = px, py
+            else:
+                u = float(position[0])
+                v = float(position[1])
+            width = float(size.get("width"))
+            height = float(size.get("height"))
+        except (TypeError, ValueError, IndexError):
+            continue
+        through = bool(feature.get("through", True))
+        depth = None
+        if not through:
+            raw = size.get("depth", feature.get("depth_mm"))
+            try:
+                depth = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if depth < MIN_MM:
+                continue
+        windows.append(
+            {
+                "face": face,
+                "u": u,
+                "v": v,
+                "width": width,
+                "height": height,
+                "through": through,
+                "depth": depth,
+            }
+        )
+    return windows
+
+
 def shell_wall(spec: Mapping[str, Any]) -> float | None:
     """Grosor de pared si la spec declara una caja hueca."""
+    default = spec.get("wall_thickness_mm")
     for feature in spec.get("features") or []:
         if feature.get("type") == "shell":
             value = feature.get("wall_mm")
+            if value is None:
+                value = default
             if value is not None:
                 return float(value)
     return None
@@ -289,10 +363,37 @@ def is_parametric(spec: Mapping[str, Any]) -> bool:
             if kind == "shell":
                 shells += 1
                 wall = feature.get("wall_mm")
+                if wall is None:
+                    wall = spec.get("wall_thickness_mm")
                 if wall is None or float(wall) < MIN_MM:
                     return False
-                if not feature.get("open_top", False):
+                if not feature.get("open_top", True):
                     return False
+                continue
+            if kind == "window":
+                face = str(feature.get("face") or "").lower()
+                if face not in WINDOW_FACES:
+                    return False
+                position = feature.get("position_mm") or []
+                size = feature.get("size_mm") or {}
+                if len(position) < 2:
+                    return False
+                try:
+                    if not (
+                        math.isfinite(float(position[0]))
+                        and math.isfinite(float(position[1]))
+                    ):
+                        return False
+                    width = float(size.get("width"))
+                    height = float(size.get("height"))
+                except (TypeError, ValueError):
+                    return False
+                if width < MIN_MM or height < MIN_MM:
+                    return False
+                if not feature.get("through", True):
+                    depth = size.get("depth", feature.get("depth_mm"))
+                    if depth is None or float(depth) < MIN_MM:
+                        return False
                 continue
             if kind != "hole":
                 return False

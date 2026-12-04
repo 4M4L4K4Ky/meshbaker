@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from .spec import holes_from_spec, is_parametric, shell_wall
+from .spec import holes_from_spec, is_parametric, shell_wall, windows_from_spec
 
 SEGMENTS = 48
 CLEARANCE_MM = 2.0
@@ -132,6 +132,58 @@ def build_script(spec: Mapping[str, Any]) -> str:
             % (_f(hole["x"]), _f(hole["y"]), _f(cut_center_z))
         )
         lines.append('cutter = mesh_from_bmesh("MB_hole_%d", bm)' % index)
+        lines.append("boolean_difference(base, cutter)")
+        lines.append("")
+
+    for index, window in enumerate(windows_from_spec(spec), start=1):
+        face = window["face"]
+        u, v = window["u"], window["v"]
+        width, height = window["width"], window["height"]
+        through = window["through"]
+        depth = window["depth"]
+        if face in ("left", "right"):
+            if through:
+                span = (wall + 2 * CLEARANCE_MM) if wall else (x + 2 * CLEARANCE_MM)
+                x0 = -CLEARANCE_MM if face == "left" else x - span + CLEARANCE_MM
+                dx = span
+            else:
+                x0 = 0.0 if face == "left" else x - depth
+                dx = depth
+            y0, z0, dy, dz = u, v, width, height
+        elif face in ("front", "back"):
+            if through:
+                span = (wall + 2 * CLEARANCE_MM) if wall else (y + 2 * CLEARANCE_MM)
+                y0 = -CLEARANCE_MM if face == "front" else y - span + CLEARANCE_MM
+                dy = span
+            else:
+                y0 = 0.0 if face == "front" else y - depth
+                dy = depth
+            x0, z0, dx, dz = u, v, width, height
+        else:  # top / bottom
+            if through:
+                span = (wall + 2 * CLEARANCE_MM) if wall else (z + 2 * CLEARANCE_MM)
+                z0 = -CLEARANCE_MM if face == "bottom" else z - span + CLEARANCE_MM
+                dz = span
+            else:
+                z0 = 0.0 if face == "bottom" else z - depth
+                dz = depth
+            x0, y0, dx, dy = u, v, width, height
+        kind = "pasante" if through else "ciega de %s mm" % _f(depth)
+        lines.append(
+            "# Ventana %d en cara %s, %s: %.3f x %.3f mm en (%.3f, %.3f)"
+            % (index, face, kind, width, height, u, v)
+        )
+        lines.append("bm = bmesh.new()")
+        lines.append("bmesh.ops.create_cube(bm, size=1.0)")
+        lines.append(
+            "bmesh.ops.scale(bm, vec=(%s, %s, %s), verts=bm.verts)"
+            % (_f(dx), _f(dy), _f(dz))
+        )
+        lines.append(
+            "bmesh.ops.translate(bm, vec=(%s, %s, %s), verts=bm.verts)"
+            % (_f(x0 + dx / 2.0), _f(y0 + dy / 2.0), _f(z0 + dz / 2.0))
+        )
+        lines.append('cutter = mesh_from_bmesh("MB_window_%d", bm)' % index)
         lines.append("boolean_difference(base, cutter)")
         lines.append("")
 

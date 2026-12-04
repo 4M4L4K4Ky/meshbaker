@@ -8,6 +8,7 @@ import json
 import mimetypes
 import re
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -66,6 +67,84 @@ class LLMClient:
             }
 
     def _chat(self, model: str, messages: list[dict], json_mode: bool = False) -> str:
+        # Ollama local: API nativa. Permite desactivar el "thinking" (qwen3.5
+        # se queda minutos razonando) y aplicar un timeout de reloj real.
+        if self.profile.is_local_ollama:
+            return self._chat_ollama(model, messages, json_mode)
+        return self._chat_openai(model, messages, json_mode)
+
+    @staticmethod
+    def _ollama_messages(messages: list[dict]) -> list[dict]:
+        """Convierte el formato OpenAI (texto + image_url) al de Ollama."""
+        prepared: list[dict] = []
+        for message in messages:
+            content = message.get("content")
+            images: list[str] = []
+            if isinstance(content, list):
+                texts = []
+                for part in content:
+                    if part.get("type") == "text":
+                        texts.append(part.get("text", ""))
+                    elif part.get("type") == "image_url":
+                        url = (part.get("image_url") or {}).get("url", "")
+                        if url.startswith("data:") and "," in url:
+                            images.append(url.split(",", 1)[1])
+                content = "\n".join(texts)
+            item = {
+                "role": message.get("role", "user"),
+                "content": content or "",
+            }
+            if images:
+                item["images"] = images
+            prepared.append(item)
+        return prepared
+
+    def _chat_ollama(self, model: str, messages: list[dict], json_mode: bool) -> str:
+        base = self.profile.base_url.removesuffix("/v1").rstrip("/")
+        body: dict = {
+            "model": model,
+            "messages": self._ollama_messages(messages),
+            "stream": False,
+            "think": False,
+            "options": {
+                "temperature": self.profile.temperature,
+                "num_predict": self.profile.max_tokens,
+            },
+        }
+        if json_mode:
+            body["format"] = "json"
+
+        def call(payload: dict) -> dict:
+            request = urllib.request.Request(
+                f"{base}/api/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(
+                request, timeout=self.profile.timeout_s
+            ) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        try:
+            try:
+                data = call(body)
+            except urllib.error.HTTPError as exc:
+                # Ollama antiguo sin soporte de "think": reintenta sin el.
+                if exc.code != 400:
+                    raise
+                body.pop("think", None)
+                data = call(body)
+        except Exception as exc:  # noqa: BLE001 - se convierte en error legible
+            raise RuntimeError(
+                f"{model} no respondio en {self.profile.timeout_s}s: {exc}"
+            ) from exc
+
+        content = ((data.get("message") or {}).get("content") or "").strip()
+        if not content:
+            raise RuntimeError(f"{model} devolvio una respuesta vacia")
+        return content
+
+    def _chat_openai(self, model: str, messages: list[dict], json_mode: bool = False) -> str:
         kwargs: dict = {
             "model": model,
             "messages": messages,
@@ -125,6 +204,35 @@ class LLMClient:
         ]
         return self._chat(self.profile.vision_model, messages, json_mode=True)
 
+    def create_spec(self, prompt: str) -> str:
+        """Especificacion a partir de texto, sin imagen de referencia."""
+        system = self._load_prompt("create_spec.md")
+        user = f"Peticion del usuario:\n{prompt.strip()}"
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        return self._chat(self.profile.vision_model, messages, json_mode=True)
+
+    def review_render(self, image: Path, prompt: str, spec: str) -> str:
+        """Compara el render con la peticion y devuelve un JSON de critica."""
+        system = self._load_prompt("render_review.md")
+        user_text = (
+            f"Peticion original del usuario:\n{prompt.strip()}\n\n"
+            f"Especificacion usada:\n{spec.strip()[:4000]}"
+        )
+        messages = [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_text},
+                    self._image_part(image),
+                ],
+            },
+        ]
+        return self._chat(self.profile.vision_model, messages, json_mode=True)
+
     # --------------------------------------------------------------- codigo
     def generate_code(
         self,
@@ -132,28 +240,38 @@ class LLMClient:
         brief: str,
         feedback: str | None = None,
         previous_code: str | None = None,
+        critique: str | None = None,
     ) -> str:
         system = self._load_prompt("bpy_codegen.md")
         parts = [
-            "Especificacion extraida de la imagen:",
+            "Especificacion de la pieza:",
             spec.strip(),
             "",
             "Instrucciones del usuario:",
             brief.strip(),
         ]
-        if previous_code and feedback:
+        if previous_code and (feedback or critique):
             parts += [
                 "",
                 "Script anterior (fallo):",
                 "```python",
                 previous_code.strip(),
                 "```",
+            ]
+        if feedback:
+            parts += [
                 "",
                 "Error devuelto por Blender:",
                 feedback.strip()[:6000],
-                "",
-                "Corrige el error y devuelve el script completo.",
             ]
+        if critique:
+            parts += [
+                "",
+                "Revision visual del render anterior:",
+                critique.strip()[:4000],
+            ]
+        if feedback or critique:
+            parts += ["", "Corrige lo indicado y devuelve el script completo."]
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": "\n".join(parts)},

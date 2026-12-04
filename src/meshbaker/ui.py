@@ -1,8 +1,10 @@
 """Interfaz web (Gradio) de MeshBaker.
 
-Dos pestanas:
+Pestanas:
 - Piezas mecanicas: formulario determinista (caja, hueca, taladros).
-- Figuras y relieves: foto -> relieve/litofania, sin LLM.
+- Figuras y relieves: foto -> relieve/litofania o figura TripoSR.
+- Crear con IA: prompt -> agente que escribe, ejecuta y revisa la pieza.
+- Editor 3D: retoque de un STL con pincel o por texto.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ MODE_LABELS = {
     "parametric": "paramétrica (sin LLM)",
     "relief": "relieve (sin LLM)",
     "figure": "figura 3D (TripoSR)",
+    "agent": "agente IA",
     "llm": "codegen LLM",
 }
 
@@ -160,6 +163,9 @@ def _result_outputs(result):
     report = json.dumps(result.report, ensure_ascii=False, indent=2) if result.report else ""
     spec_json = json.dumps(result.spec, ensure_ascii=False, indent=2) if result.spec else ""
     files = [p for p in (result.stl, result.script_path, result.spec_path) if p]
+    agent = result.job_dir / "agent.json"
+    if agent.exists():
+        files.append(agent)
     status = (
         f"Listo en {result.attempts} intento(s) · {MODE_LABELS.get(result.mode, result.mode)} · "
         f"volumen {result.report.get('volume_mm3', '?')} mm³"
@@ -289,6 +295,47 @@ def generate_figure(image_path, height, remove_bg, resolution, progress=gr.Progr
     )
 
 
+def create_with_ai(prompt, rounds, profile_name, progress=gr.Progress()):
+    """Agente de creacion: prompt -> codigo -> Blender -> revision visual."""
+    if not prompt or not prompt.strip():
+        raise gr.Error("Describe lo que quieres crear.")
+
+    def on_progress(message: str) -> None:
+        progress(0.5, desc=message)
+
+    pipeline = Pipeline(CONFIG, profile_name, progress=on_progress)
+    try:
+        result = pipeline.generate_from_prompt(prompt, rounds=int(rounds))
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(str(exc)) from exc
+
+    if not result.ok:
+        raise gr.Error(
+            f"El agente no consiguio un STL valido en {result.rounds} ronda(s).\n"
+            f"{result.error}"
+        )
+
+    code = result.script_path.read_text(encoding="utf-8") if result.script_path.exists() else ""
+    report, spec_json, files, status = _result_outputs(result)
+    review = result.review or {}
+    extra = f" · {result.rounds} ronda(s)"
+    if review:
+        extra += f" · revision visual {review.get('match', '?')}/10"
+    problems = [str(item) for item in review.get("problems") or []]
+    if problems:
+        extra += "\n\n**A revisar:** " + "; ".join(problems[:4])
+    return (
+        str(result.stl),
+        str(result.preview) if result.preview else None,
+        code,
+        spec_json,
+        report,
+        files,
+        status + extra,
+        str(result.stl),
+    )
+
+
 def editor_frame(token: str) -> str:
     return (
         '<iframe src="/meshbaker-static/editor.html?mesh='
@@ -324,7 +371,7 @@ def shutdown():
 with gr.Blocks(title="MeshBaker") as demo:
     with gr.Row():
         with gr.Column(scale=9):
-            gr.Markdown("# MeshBaker\n*Piezas mecánicas, relieves, figuras y editor.*")
+            gr.Markdown("# MeshBaker\n*Piezas mecánicas, relieves, figuras, creación por prompt y editor.*")
         with gr.Column(scale=1, min_width=170):
             stop_button = gr.Button("Detener y cerrar", variant="stop")
             stop_status = gr.Markdown()
@@ -482,6 +529,76 @@ with gr.Blocks(title="MeshBaker") as demo:
                 with gr.Accordion("Informe de malla", open=False):
                     figure_report = gr.Code(language="json", label="report.json")
 
+        with gr.Tab("Crear con IA"):
+            gr.Markdown(
+                "Describe la pieza y el **agente** la construye: interpreta la "
+                "petición, escribe el script de Blender, lo ejecuta y **mira el "
+                "render** para corregirse en la siguiente ronda. Si detecta "
+                "cotas exactas y geometría simple (caja, taladros, ventanas "
+                "en una cara), usa el constructor determinista."
+            )
+            with gr.Row():
+                with gr.Column(scale=4):
+                    create_prompt = gr.Textbox(
+                        label="Qué quieres crear",
+                        lines=6,
+                        placeholder=(
+                            "Soporte de pared para el mando de la PS5, 85x50 mm, "
+                            "dos tornillos M4 arriba y el mando encajado en "
+                            "diagonal."
+                        ),
+                    )
+                    gr.Examples(
+                        examples=[
+                            [
+                                "Soporte de pared para el mando de la PS5, "
+                                "85x50 mm, dos tornillos M4 arriba y el mando "
+                                "encajado en diagonal."
+                            ],
+                            [
+                                "Caja organizadora de 120x80x40 mm con pared de "
+                                "2 mm, abierta por arriba y dos divisiones "
+                                "internas."
+                            ],
+                            [
+                                "Llavero con forma de cabeza de gato, 40 mm de "
+                                "alto, con un agujero de 4 mm para la anilla."
+                            ],
+                            [
+                                "Dragón pequeño sentado, 90 mm de alto, estilo "
+                                "juguete, sin piezas sueltas."
+                            ],
+                        ],
+                        inputs=create_prompt,
+                        label="Ejemplos",
+                    )
+                    create_rounds = gr.Slider(
+                        1,
+                        4,
+                        value=3,
+                        step=1,
+                        label="Rondas de autocorrección",
+                        info="Cada ronda ejecuta Blender y revisa el render.",
+                    )
+                    create_profile = gr.Dropdown(
+                        PROFILES, value=CONFIG.default_profile, label="Perfil"
+                    )
+                    create_button = gr.Button("Crear pieza", variant="primary")
+                    create_status = gr.Markdown()
+
+                with gr.Column(scale=5):
+                    create_model = gr.Model3D(
+                        label="Visor 3D", clear_color=(0.09, 0.09, 0.11, 1.0)
+                    )
+                    create_preview = gr.Image(label="Preview", interactive=False)
+                    create_files = gr.File(label="Descargas", file_count="multiple")
+                    with gr.Accordion("Código generado", open=False):
+                        create_code = gr.Code(language="python", label="script.py")
+                    with gr.Accordion("Especificación", open=False):
+                        create_spec = gr.Code(language="json", label="spec.json")
+                    with gr.Accordion("Informe de malla", open=False):
+                        create_report = gr.Code(language="json", label="report.json")
+
         with gr.Tab("Editor 3D"):
             gr.Markdown(
                 "Carga un STL y retoca la superficie con el pincel: **Tirar** "
@@ -541,6 +658,20 @@ with gr.Blocks(title="MeshBaker") as demo:
             figure_report,
             figure_files,
             figure_status,
+            last_stl,
+        ],
+    )
+    create_button.click(
+        create_with_ai,
+        inputs=[create_prompt, create_rounds, create_profile],
+        outputs=[
+            create_model,
+            create_preview,
+            create_code,
+            create_spec,
+            create_report,
+            create_files,
+            create_status,
             last_stl,
         ],
     )

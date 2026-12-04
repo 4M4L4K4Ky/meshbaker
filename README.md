@@ -5,11 +5,14 @@
 MeshBaker convierte una imagen de referencia y unas medidas en un `.stl`
 manifold listo para laminar.
 
-Hay dos caminos:
+Hay varios caminos:
 
 - **Formulario (recomendado).** Das medidas y taladros a mano y la geometría
   se construye con un generador determinista. Sin LLM, sin sorpresas: la misma
   spec produce siempre el mismo STL.
+- **Prompt.** Describes la pieza y un agente la construye: escribe el script de
+  Blender, lo ejecuta, mira el render y se corrige. Si detecta una caja o placa
+  con taladros verticales, usa el generador determinista.
 - **Foto.** Un VLM extrae una especificación de la imagen y un LLM escribe un
   script de `bpy`/`bmesh`. Blender lo ejecuta en headless con validación y
   bucle de autocorrección.
@@ -163,6 +166,34 @@ outputs/<job>/
 ├── spec.json      # especificación extraída de la imagen
 └── report.json    # auditoría de malla
 ```
+
+## Crear con IA
+
+La pestaña **Crear con IA** construye una pieza solo con texto. Es un agente,
+no una sola llamada:
+
+1. El modelo interpreta la petición y escribe una especificación (medidas,
+   función, notas de diseño).
+2. Genera un script de Blender, lo ejecuta y valida la malla.
+3. **Mira el render** con el modelo de visión y lo compara con lo pedido.
+4. Si no cumple, vuelve a escribir el script con la crítica y repite.
+
+Cada ronda vive en `roundN/` dentro del trabajo y al final se copia la mejor.
+El ajuste **Rondas de autocorrección** (1-4) controla cuántas veces puede
+repetir. El estado muestra la nota de la revisión visual y los defectos que
+quedan.
+
+Si la petición es una caja o una placa con taladros verticales y ventanas
+rectangulares en una cara, el agente usa el constructor determinista: mismas
+cotas, sin depender del modelo. Para ello la especificación debe incluir la
+ventana como `{"type": "window", "face": "left", ...}` con su posición y
+tamaño; el constructor la resta de la caja. Los redondeos y las formas
+orgánicas sí pasan por el modelo de código.
+
+Límites honestos: tarda entre 1 y 4 minutos por ronda según el modelo local;
+las figuras orgánicas son aproximadas y no dimensionales; y no entiende
+mecanismos complejos (bisagras, roscas, ensambles) salvo que se los describas
+con mucho detalle. Revisa siempre el STL en el laminador antes de imprimir.
 
 ## Figuras y relieves
 

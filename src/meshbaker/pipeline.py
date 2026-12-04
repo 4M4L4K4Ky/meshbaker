@@ -35,6 +35,8 @@ class GenerationResult:
     error: str | None = None
     spec: dict | None = None
     mode: str = "llm"
+    review: dict | None = None
+    rounds: int = 1
 
     @property
     def parametric(self) -> bool:
@@ -157,6 +159,154 @@ class Pipeline:
             render_preview,
             mode="parametric" if parametric else "llm",
         )
+
+    def generate_from_prompt(
+        self,
+        prompt: str,
+        out_dir: str | Path | None = None,
+        rounds: int = 3,
+        render_preview: bool | None = None,
+    ) -> GenerationResult:
+        """Agente: texto -> especificacion -> codigo -> Blender -> revision visual.
+
+        Repite la generacion cuando la vision del render detecta que la pieza
+        no cumple la peticion. Cada ronda vive en su propia carpeta y al final
+        se copia la mejor al directorio del trabajo.
+        """
+        text = (prompt or "").strip()
+        if not text:
+            raise ValueError("El prompt no puede estar vacio")
+        rounds = max(1, min(int(rounds), 4))
+        job_dir = self._job_dir(out_dir, text)
+        (job_dir / "prompt.txt").write_text(text + "\n", encoding="utf-8")
+
+        self._say("1/4 Agente: interpretando la peticion...")
+        raw_spec = _extract_json(self.client.create_spec(text))
+        try:
+            spec = validate_spec(raw_spec)
+        except ValueError:
+            self._say("    Faltan dimensiones; pidiendo una estimacion...")
+            raw_spec = _extract_json(
+                self.client.create_spec(
+                    text
+                    + "\n\nFaltan dimensions_mm: estima un tamano imprimible coherente."
+                )
+            )
+            spec = validate_spec(raw_spec)
+        spec_text = json.dumps(spec, ensure_ascii=False, indent=2)
+        organic = str(spec.get("kind") or "").lower() == "organic"
+        parametric = not organic and is_parametric(spec)
+
+        best: GenerationResult | None = None
+        best_score = -1
+        last: GenerationResult | None = None
+        history: list[dict] = []
+        previous_code: str | None = None
+        critique: str | None = None
+
+        for round_no in range(1, rounds + 1):
+            round_dir = job_dir / f"round{round_no}"
+            round_dir.mkdir(parents=True, exist_ok=True)
+            if parametric:
+                self._say("2/4 Codigo: geometria parametrica (sin LLM)...")
+                code = build_script(spec)
+            else:
+                self._unload_vision()
+                self._say(
+                    "2/4 Codigo: escribiendo el script (ronda %d/%d)..."
+                    % (round_no, rounds)
+                )
+                code = self.client.extract_code(
+                    self.client.generate_code(
+                        spec_text,
+                        text,
+                        critique=critique,
+                        previous_code=previous_code,
+                    )
+                )
+
+            result = self._run(
+                spec,
+                spec_text,
+                text,
+                round_dir,
+                code,
+                render_preview,
+                mode="agent",
+                max_attempts=2,
+            )
+            result.rounds = round_no
+            last = result
+            if not result.ok:
+                history.append({"round": round_no, "ok": False, "error": result.error})
+                break
+
+            score = 10
+            review: dict | None = None
+            if not parametric and rounds > 1 and result.preview:
+                self._unload_code()
+                self._say(
+                    "3/4 Revision: mirando el render (ronda %d/%d)..."
+                    % (round_no, rounds)
+                )
+                try:
+                    review = _extract_json(
+                        self.client.review_render(result.preview, text, spec_text)
+                    )
+                    score = int(float(review.get("match", 10)))
+                    problems = [str(item) for item in review.get("problems") or []]
+                    self._say(
+                        "    Revision visual: %d/10%s"
+                        % (score, (" · " + "; ".join(problems)) if problems else "")
+                    )
+                except Exception as exc:  # noqa: BLE001 - la revision es opcional
+                    self._say(f"    No se pudo revisar el render: {exc}")
+            result.review = review
+            history.append(
+                {
+                    "round": round_no,
+                    "ok": True,
+                    "score": score,
+                    "problems": (review or {}).get("problems") or [],
+                }
+            )
+
+            if score > best_score:
+                best, best_score = result, score
+            if parametric or score >= 8 or not review or not review.get("fix"):
+                break
+
+            previous_code = code
+            critique = str(review.get("fix") or "").strip()
+            problems = [str(item) for item in review.get("problems") or []]
+            if problems:
+                critique += "\nProblemas detectados:\n- " + "\n- ".join(problems)
+
+        chosen = best or last
+        if chosen is None:  # pragma: no cover - rounds >= 1 siempre deja uno
+            raise RuntimeError("El agente no produjo ninguna ronda")
+        if best is not None:
+            chosen = self._promote(job_dir, best)
+
+        (job_dir / "agent.json").write_text(
+            json.dumps(
+                {
+                    "prompt": text,
+                    "rounds": chosen.rounds,
+                    "parametric": parametric,
+                    "score": best_score,
+                    "review": chosen.review,
+                    "history": history,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        self._say(
+            "4/4 Listo: %s" % ("pieza valida" if chosen.ok else "sin STL valido")
+        )
+        return chosen
 
     def generate_relief(
         self,
@@ -287,6 +437,26 @@ class Pipeline:
         if self.profile.unload_between_phases:
             self.client.unload(self.profile.vision_model)
 
+    def _unload_code(self) -> None:
+        """Libera la VRAM del modelo de codigo antes de volver a la vision."""
+        if self.profile.unload_between_phases:
+            self.client.unload(self.profile.code_model)
+
+    def _promote(self, job_dir: Path, result: GenerationResult) -> GenerationResult:
+        """Copia la mejor ronda al directorio del trabajo (rutas del editor)."""
+        for name in ("piece.stl", "preview.png", "report.json", "script.py", "spec.json"):
+            source = result.job_dir / name
+            if source.exists():
+                shutil.copy2(source, job_dir / name)
+        result.job_dir = job_dir
+        result.stl = job_dir / "piece.stl" if (job_dir / "piece.stl").exists() else None
+        result.preview = (
+            job_dir / "preview.png" if (job_dir / "preview.png").exists() else None
+        )
+        result.spec_path = job_dir / "spec.json"
+        result.script_path = job_dir / "script.py"
+        return result
+
     def _check_image(self, image: str | Path) -> Path:
         image_path = Path(image).expanduser().resolve()
         if not image_path.exists():
@@ -311,6 +481,7 @@ class Pipeline:
         code: str,
         render_preview: bool | None,
         mode: str = "llm",
+        max_attempts: int | None = None,
     ) -> GenerationResult:
         spec_path = job_dir / "spec.json"
         spec_path.write_text(
@@ -323,7 +494,7 @@ class Pipeline:
         result: BlenderResult | None = None
         feedback: str | None = None
         attempts = 0
-        max_retries = self.profile.max_retries
+        max_retries = max_attempts or self.profile.max_retries
 
         for attempt in range(1, max_retries + 1):
             attempts = attempt
