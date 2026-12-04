@@ -36,6 +36,10 @@ Reglas:
     feature de tipo "shell" con "wall_mm" y "open_top": true. No basta con
     rellenar "wall_thickness_mm": sin el feature shell la caja se construye
     maciza.
+13. Si el usuario pide esquinas o aristas redondeadas, anade un feature
+    {"type": "fillet", "radius_mm": number} con el radio en mm. El constructor
+    redondea con el las aristas verticales de la caja. No lo pongas solo en
+    "design_notes": sin el feature no se aplica.
 
 Esquema exacto:
 

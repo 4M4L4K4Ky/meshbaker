@@ -55,6 +55,33 @@ def apply_modifiers(objects):
                 obj.modifiers.remove(modifier)
 
 
+def preview_direction():
+    """Direccion de camara que deja a la vista la ventana pedida."""
+    default = Vector((1.0, -1.35, 0.9))
+    try:
+        with open(SPEC_PATH, encoding="utf-8") as handle:
+            spec = json.load(handle)
+    except (OSError, ValueError):
+        return default
+    faces = [
+        str(feature.get("face") or "").lower()
+        for feature in spec.get("features") or []
+        if feature.get("type") == "window"
+    ]
+    vectors = {
+        "left": (-1.0, -0.55, 0.55),
+        "right": (1.0, -0.55, 0.55),
+        "front": (-0.55, -1.0, 0.55),
+        "back": (-0.55, 1.0, 0.55),
+        "top": (-0.5, -0.8, 1.0),
+        "bottom": (-0.5, -0.8, -1.0),
+    }
+    for face in faces:
+        if face in vectors:
+            return Vector(vectors[face])
+    return default
+
+
 def render_preview(objects):
     corners = []
     for obj in objects:
@@ -73,7 +100,7 @@ def render_preview(objects):
     camera_data.clip_end = distance * 6.0
     camera = bpy.data.objects.new("MB_Camera", camera_data)
     bpy.context.scene.collection.objects.link(camera)
-    direction = Vector((1.0, -1.35, 0.9)).normalized()
+    direction = preview_direction().normalized()
     camera.location = center + direction * distance
     camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
 

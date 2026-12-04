@@ -9,7 +9,13 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from .spec import holes_from_spec, is_parametric, shell_wall, windows_from_spec
+from .spec import (
+    fillet_radius,
+    holes_from_spec,
+    is_parametric,
+    shell_wall,
+    windows_from_spec,
+)
 
 SEGMENTS = 48
 CLEARANCE_MM = 2.0
@@ -45,6 +51,27 @@ def boolean_difference(target, cutter):
     bpy.data.objects.remove(cutter, do_unlink=True)
 
 
+def bevel_vertical(bm, radius, segments=6):
+    """Redondea las aristas verticales (las que corren en Z)."""
+    if radius <= 0:
+        return
+    edges = [
+        edge
+        for edge in bm.edges
+        if abs(edge.verts[0].co.z - edge.verts[1].co.z) > 1e-6
+    ]
+    if edges:
+        bmesh.ops.bevel(
+            bm,
+            geom=edges,
+            offset=radius,
+            offset_type="OFFSET",
+            segments=segments,
+            profile=0.5,
+            affect="EDGES",
+        )
+
+
 clear_scene()
 '''
 
@@ -77,6 +104,10 @@ def build_script(spec: Mapping[str, Any]) -> str:
         "bmesh.ops.translate(bm, vec=(SIZE[0] / 2.0, SIZE[1] / 2.0, SIZE[2] / 2.0),"
         " verts=bm.verts)"
     )
+    radius = fillet_radius(spec)
+    if radius > 0:
+        lines.append("# Redondeo de las aristas verticales: radio %.3f mm" % radius)
+        lines.append("bevel_vertical(bm, %s)" % _f(radius))
     lines.append('base = mesh_from_bmesh("MB_base", bm)')
     lines.append("")
 

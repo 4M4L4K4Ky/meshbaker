@@ -217,3 +217,29 @@ def test_parametrizado_caja_con_ventana(tmp_path):
     # Caja hueca (101.312 mm3) menos la ventana de 56.9 x 60.1 x 2.5 mm.
     assert result.report["volume_mm3"] == pytest.approx(92763.0, rel=0.02)
     assert result.report["bbox_max"] == pytest.approx([120.0, 90.0, 75.0], abs=0.01)
+
+
+def test_parametrizado_caja_con_redondeo(tmp_path):
+    blender = _blender_or_skip()
+    spec = {
+        "object_name": "Caja con ventana redondeada",
+        "dimensions_mm": {"x": 120, "y": 90, "z": 75},
+        "features": [
+            {"type": "shell", "wall_mm": 2.5, "open_top": True},
+            {"type": "fillet", "radius_mm": 5},
+            {
+                "type": "window",
+                "face": "left",
+                "position_mm": [0, 15, 8],
+                "size_mm": {"width": 56.9, "height": 60.1},
+                "through": True,
+            },
+        ],
+    }
+    result = run_script(
+        build_script(spec), tmp_path, blender, timeout_s=120, render_preview=False
+    )
+    assert result.ok, result.feedback
+    # Caja hueca con aristas verticales redondeadas y la ventana restada.
+    assert result.report["volume_mm3"] == pytest.approx(91087.0, rel=0.01)
+    assert result.report["bbox_max"] == pytest.approx([120.0, 90.0, 75.0], abs=0.01)

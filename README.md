@@ -183,12 +183,14 @@ El ajuste **Rondas de autocorrección** (1-4) controla cuántas veces puede
 repetir. El estado muestra la nota de la revisión visual y los defectos que
 quedan.
 
-Si la petición es una caja o una placa con taladros verticales y ventanas
-rectangulares en una cara, el agente usa el constructor determinista: mismas
-cotas, sin depender del modelo. Para ello la especificación debe incluir la
-ventana como `{"type": "window", "face": "left", ...}` con su posición y
-tamaño; el constructor la resta de la caja. Los redondeos y las formas
-orgánicas sí pasan por el modelo de código.
+Si la petición es una caja o una placa con taladros verticales, ventanas
+rectangulares en una cara y esquinas redondeadas, el agente usa el constructor
+determinista: mismas cotas, sin depender del modelo. Para ello la
+especificación debe incluir la ventana como
+`{"type": "window", "face": "left", ...}` con su posición y tamaño, y el
+redondeo como `{"type": "fillet", "radius_mm": 5}`. El constructor resta la
+ventana y redondea las aristas verticales. Las formas orgánicas sí pasan por
+el modelo de código.
 
 Límites honestos: tarda entre 1 y 4 minutos por ronda según el modelo local;
 las figuras orgánicas son aproximadas y no dimensionales; y no entiende

@@ -535,7 +535,8 @@ with gr.Blocks(title="MeshBaker") as demo:
                 "petición, escribe el script de Blender, lo ejecuta y **mira el "
                 "render** para corregirse en la siguiente ronda. Si detecta "
                 "cotas exactas y geometría simple (caja, taladros, ventanas "
-                "en una cara), usa el constructor determinista."
+                "en una cara y esquinas redondeadas), usa el constructor "
+                "determinista."
             )
             with gr.Row():
                 with gr.Column(scale=4):

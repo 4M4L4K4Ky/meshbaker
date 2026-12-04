@@ -334,6 +334,22 @@ def windows_from_spec(spec: Mapping[str, Any]) -> list[dict]:
     return windows
 
 
+def fillet_radius(spec: Mapping[str, Any]) -> float:
+    """Radio de redondeo de las aristas verticales (0 si no hay)."""
+    for feature in spec.get("features") or []:
+        if feature.get("type") != "fillet":
+            continue
+        size = feature.get("size_mm") or {}
+        raw = feature.get("radius_mm", feature.get("radius", size.get("value")))
+        try:
+            radius = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if radius >= MIN_MM:
+            return radius
+    return 0.0
+
+
 def shell_wall(spec: Mapping[str, Any]) -> float | None:
     """Grosor de pared si la spec declara una caja hueca."""
     default = spec.get("wall_thickness_mm")
@@ -368,6 +384,16 @@ def is_parametric(spec: Mapping[str, Any]) -> bool:
                 if wall is None or float(wall) < MIN_MM:
                     return False
                 if not feature.get("open_top", True):
+                    return False
+                continue
+            if kind == "fillet":
+                size = feature.get("size_mm") or {}
+                raw = feature.get("radius_mm", feature.get("radius", size.get("value")))
+                try:
+                    radius = float(raw)
+                except (TypeError, ValueError):
+                    return False
+                if radius < MIN_MM:
                     return False
                 continue
             if kind == "window":

@@ -4,6 +4,7 @@ from meshbaker.builder import build_script
 from meshbaker.spec import (
     brief_from_spec,
     build_spec,
+    fillet_radius,
     form_values,
     holes_from_spec,
     is_parametric,
@@ -11,7 +12,6 @@ from meshbaker.spec import (
     validate_spec,
     windows_from_spec,
 )
-
 
 def _placa(**extra):
     return build_spec(
@@ -62,7 +62,7 @@ def test_is_parametric_verdadero():
 
 def test_is_parametric_falso_con_otra_feature():
     spec = _placa()
-    spec["features"].append({"type": "fillet", "radius_mm": 3})
+    spec["features"].append({"type": "rib", "size_mm": {"value": 3}})
     assert not is_parametric(spec)
 
 
@@ -143,7 +143,7 @@ def test_build_script_genera_booleanos():
 
 def test_build_script_rechaza_no_parametrica():
     spec = _placa()
-    spec["features"].append({"type": "fillet", "radius_mm": 3})
+    spec["features"].append({"type": "rib", "size_mm": {"value": 3}})
     with pytest.raises(ValueError, match="no es parametrica"):
         build_script(spec)
 
@@ -226,6 +226,21 @@ def test_build_script_ventana():
     script = build_script(_caja_con_ventana())
     assert "MB_window_1" in script
     assert "Ventana 1 en cara left" in script
+
+
+def test_redondeo_anade_bevel_vertical():
+    spec = _caja_con_ventana()
+    spec["features"].append({"type": "fillet", "radius_mm": 5})
+    assert fillet_radius(spec) == 5
+    assert is_parametric(spec)
+    script = build_script(spec)
+    assert "bevel_vertical(bm, 5)" in script
+
+
+def test_sin_redondeo_no_anade_bevel():
+    script = build_script(_caja_con_ventana())
+    assert "Redondeo de las aristas verticales" not in script
+    assert fillet_radius(_caja_con_ventana()) == 0
 
 
 def test_form_values_caja_hueca():
