@@ -32,6 +32,15 @@ Reglas:
     en el primer eje de la cara y "height" en el segundo. Si atraviesa la
     pared, pon "through": true; si es un rebaje, "through": false y
     "depth_mm". La cara left esta en X = 0 y la front en Y = 0.
+    En left/right, position_mm es [x, y, z]: y es la distancia desde el borde
+    delantero (Y=0) y z la distancia desde el fondo (Z=0). En front/back es
+    [x, y, z]: x desde el borde izquierdo y z desde el fondo. En top/bottom
+    es [x, y, z]: x e y desde la esquina minima.
+    Ejemplo: boca en la cara izquierda (X=0), 56.891 mm de ancho en Y, 15 mm
+    del borde delantero, borde inferior a 60.065 mm del fondo y 56.891 mm de
+    alto -> "position_mm": [0, 15, 60.065], "size_mm": {"width": 56.891,
+    "height": 56.891}. Si el usuario da el borde SUPERIOR a N mm del fondo,
+    resta el alto: z = N - height.
 12. Si la pieza es una caja hueca o abierta por arriba, incluye SIEMPRE un
     feature de tipo "shell" con "wall_mm" y "open_top": true. No basta con
     rellenar "wall_thickness_mm": sin el feature shell la caja se construye
